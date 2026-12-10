@@ -7,10 +7,12 @@ These helpers flatten it into clean dicts that are easy for agents to work with.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
-def _date_str(d: dict | str | None) -> str | None:
+def _date_str(d: dict[str, Any] | str | None) -> str | None:
     """Convert Indico {date, time, tz} dict or plain string to ISO-ish string."""
     if d is None:
         return None
@@ -24,17 +26,18 @@ def _date_str(d: dict | str | None) -> str | None:
     return date or None
 
 
-def _person_name(p: dict) -> str:
+def _person_name(p: dict[str, Any]) -> str:
     """Extract a display name from a person dict."""
     if "fullName" in p:
-        return p["fullName"]
+        full_name: str = p["fullName"]
+        return full_name
     first = p.get("first_name") or p.get("firstName", "")
     last = p.get("last_name") or p.get("lastName", "")
     name = f"{first} {last}".strip()
     return name or p.get("name", "")
 
 
-def normalize_note(raw: dict) -> dict:
+def normalize_note(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep note content and metadata, preserving the exported HTML unchanged."""
     note = {
         "html": raw.get("html"),
@@ -45,13 +48,13 @@ def normalize_note(raw: dict) -> dict:
 
 
 def normalize_event(
-    raw: dict,
+    raw: dict[str, Any],
     include_contributions: bool = False,
     include_contribution_attachments: bool = False,
     include_note: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     """Flatten a raw event dict from the export API."""
-    event: dict = {
+    event: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
         "type": raw.get("type"),
@@ -80,12 +83,12 @@ def normalize_event(
 
 
 def normalize_contribution(
-    raw: dict, include_attachments: bool = False, include_note: bool = False
-) -> dict:
+    raw: dict[str, Any], include_attachments: bool = False, include_note: bool = False
+) -> dict[str, Any]:
     """Flatten a contribution from the export API."""
     speakers = [_person_name(p) for p in raw.get("speakers", [])]
     authors = [_person_name(p) for p in raw.get("primaryauthors", [])]
-    attachments: list[dict] = []
+    attachments: list[dict[str, Any]] = []
     if include_attachments:
         for folder in raw.get("folders", []):
             folder_title = folder.get("title", "")
@@ -94,7 +97,7 @@ def normalize_contribution(
                 att["folder"] = folder_title
                 attachments.append(att)
 
-    contrib: dict = {
+    contrib: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
         "start": _date_str(raw.get("startDate")),
@@ -120,8 +123,8 @@ def normalize_contribution(
 
 
 def normalize_session(
-    raw: dict, include_attachments: bool = False, include_note: bool = False
-) -> dict:
+    raw: dict[str, Any], include_attachments: bool = False, include_note: bool = False
+) -> dict[str, Any]:
     """Flatten a session from the export API."""
     conveners = [_person_name(p) for p in raw.get("conveners", [])]
     contributions = [
@@ -131,7 +134,7 @@ def normalize_session(
         for c in raw.get("contributions", [])
     ]
 
-    session: dict = {
+    session: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
         "start": _date_str(raw.get("startDate")),
@@ -146,7 +149,7 @@ def normalize_session(
     return {k: v for k, v in session.items() if v is not None}
 
 
-def normalize_event_header(raw: dict) -> dict:
+def normalize_event_header(raw: dict[str, Any]) -> dict[str, Any]:
     """Minimal event context (id, title, start) used to annotate category-level contributions."""
     return {
         k: v
@@ -159,9 +162,9 @@ def normalize_event_header(raw: dict) -> dict:
     }
 
 
-def normalize_attachment(raw: dict) -> dict:
+def normalize_attachment(raw: dict[str, Any]) -> dict[str, Any]:
     """Flatten an attachment from the export API folders structure."""
-    attachment: dict = {
+    attachment: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
         "type": raw.get("type"),  # "file" or "link"
@@ -181,10 +184,10 @@ def normalize_attachment(raw: dict) -> dict:
     return {k: v for k, v in attachment.items() if v is not None}
 
 
-def normalize_folder(raw: dict) -> dict:
+def normalize_folder(raw: dict[str, Any]) -> dict[str, Any]:
     """Flatten an attachment folder from the export API."""
     attachments = [normalize_attachment(a) for a in raw.get("attachments", [])]
-    folder: dict = {
+    folder: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
         "description": raw.get("description") or None,
@@ -195,9 +198,9 @@ def normalize_folder(raw: dict) -> dict:
     return {k: v for k, v in folder.items() if v is not None}
 
 
-def normalize_room(raw: dict) -> dict:
+def normalize_room(raw: dict[str, Any]) -> dict[str, Any]:
     """Flatten a room dict from /export/roomName/."""
-    room: dict = {
+    room: dict[str, Any] = {
         "id": raw.get("id"),
         "name": raw.get("name"),
         "full_name": raw.get("fullName"),
@@ -209,10 +212,10 @@ def normalize_room(raw: dict) -> dict:
     return {k: v for k, v in room.items() if v is not None}
 
 
-def normalize_reservation(raw: dict) -> dict:
+def normalize_reservation(raw: dict[str, Any]) -> dict[str, Any]:
     """Flatten a reservation dict from /export/reservation/."""
     room = raw.get("room", {})
-    reservation: dict = {
+    reservation: dict[str, Any] = {
         "id": raw.get("id"),
         "room_id": room.get("id") if isinstance(room, dict) else None,
         "room_name": room.get("fullName") if isinstance(room, dict) else None,
@@ -249,10 +252,10 @@ class AttachmentContent(BaseModel):
     )
 
 
-def extract_results(response: dict) -> list[dict]:
+def extract_results(response: dict[str, Any]) -> list[dict[str, Any]]:
     """Pull the results list out of the standard export API envelope."""
     # Some Indico instances use "result" (singular) instead of "results"
-    results = response.get("results") or response.get("result", [])
+    results: list[Any] = response.get("results") or response.get("result", [])
     # Some endpoints wrap in another list
     if results and isinstance(results[0], list):
         results = results[0]

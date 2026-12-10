@@ -14,11 +14,15 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
 from .config import InstanceConfig
+
+# A query-string value. None means "omit": the request methods drop it.
+_ParamValue = str | int | float | bool | None
 
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
@@ -42,7 +46,7 @@ def default_credential_hint(base_url: str) -> str:
     return f"Indico API tokens are managed at {base_url}/user/tokens/."
 
 
-def _json_body(resp: httpx.Response) -> dict:
+def _json_body(resp: httpx.Response) -> dict[str, Any]:
     if "json" not in resp.headers.get("content-type", ""):
         return {}
     try:
@@ -240,7 +244,7 @@ class IndicoClient:
                 status,
             )
 
-    async def export(self, resource: str, **params: object) -> dict:
+    async def export(self, resource: str, **params: _ParamValue) -> dict[str, Any]:
         """
         GET /export/{resource}.json
 
@@ -259,9 +263,10 @@ class IndicoClient:
         self._raise_for_indico_error(
             resp, f"export resource '{resource}'", scope="read:legacy_api"
         )
-        return resp.json()
+        body: dict[str, Any] = resp.json()
+        return body
 
-    async def api(self, path: str, **params: object) -> dict:
+    async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """
         GET /api/{path}
         """
@@ -276,9 +281,10 @@ class IndicoClient:
             raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(resp, f"API endpoint '{path}'", expect_json=False)
-        return resp.json()
+        body: dict[str, Any] = resp.json()
+        return body
 
-    async def post_form(self, path: str, **data: object) -> dict:
+    async def post_form(self, path: str, **data: object) -> dict[str, Any]:
         """
         POST /api/{path}  with form-encoded body.
 
@@ -298,9 +304,10 @@ class IndicoClient:
         self._raise_for_indico_error(
             resp, f"API endpoint '{path}'", scope="write:legacy_api", expect_json=False
         )
-        return resp.json()
+        body: dict[str, Any] = resp.json()
+        return body
 
-    async def get(self, path: str, **params: object) -> dict:
+    async def get(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """
         GET {base_url}/{path}  (arbitrary path, no prefix added)
 
@@ -318,7 +325,8 @@ class IndicoClient:
             raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(resp, f"endpoint '{path}'")
-        return resp.json()
+        body: dict[str, Any] = resp.json()
+        return body
 
     async def download(
         self, url: str, max_size: int = 100 * 1024 * 1024

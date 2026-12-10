@@ -96,7 +96,7 @@ class IndicoTokenVerifier(TokenVerifier):
         self._clock = clock
         self._cache: dict[str, _CacheEntry] = {}
 
-    def get_middleware(self) -> list:
+    def get_middleware(self) -> list[Middleware]:
         return [Middleware(_IndicoUnavailableMiddleware), *super().get_middleware()]
 
     def _prune(self, now: float) -> None:

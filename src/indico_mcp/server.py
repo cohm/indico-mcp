@@ -79,6 +79,8 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from starlette.requests import Request
 
 load_dotenv()
@@ -161,7 +163,7 @@ def _credential_hint(instance: InstanceConfig) -> str:
 
 
 @asynccontextmanager
-async def lifespan(server: FastMCP):  # noqa: ARG001
+async def lifespan(server: FastMCP) -> AsyncIterator[None]:  # noqa: ARG001
     global _config, _clients
     _config = Config()
     token_provider = _caller_token if _bearer_auth else None
@@ -433,7 +435,7 @@ def _local_today() -> date_:
     return datetime_.now().astimezone().date()
 
 
-def _load_rooms_cache(instance_name: str) -> dict | None:
+def _load_rooms_cache(instance_name: str) -> dict[str, Any] | None:
     # Over HTTP the catalogue file would be shared by every caller, so room
     # tools work from configured locations and live lookups only.
     if _bearer_auth:
@@ -442,11 +444,12 @@ def _load_rooms_cache(instance_name: str) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text())
+        cache: dict[str, Any] = json.loads(path.read_text())
     except (OSError, ValueError):
         # An unreadable or corrupt cache is treated as absent (JSONDecodeError
         # and UnicodeDecodeError are ValueErrors).
         return None
+    return cache
 
 
 def _client(instance: str | None) -> IndicoClient:
@@ -482,14 +485,16 @@ _MAX_SEARCH_PAGES = 10
 _DATE_FILTER_WINDOW = 100
 
 
-def _search_result(items: list[dict], note: str | None = None) -> dict:
+def _search_result(
+    items: list[dict[str, Any]], note: str | None = None
+) -> dict[str, Any]:
     """Search tool result: items plus an explicit truncation flag and note."""
     return {"items": items, "truncated": note is not None, "note": note}
 
 
 async def _export_events(
     client: IndicoClient, event_ids: list[int], **params: Any
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     Fetch full event records for event_ids via the export API, in the order given.
 
@@ -511,7 +516,7 @@ async def _export_events(
 
 
 @app.tool()
-async def list_instances() -> dict:
+async def list_instances() -> dict[str, Any]:
     """
     List configured Indico instances and the default instance name.
 
@@ -532,7 +537,7 @@ async def search_categories(
         str, Field(description="Name or partial name of the category to search for.")
     ],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     Search for Indico categories by name.
 
@@ -581,7 +586,7 @@ async def find_events_by_title(
         int, Field(description="Maximum results to return (default 10).")
     ] = 10,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     Search for events by title across the entire Indico instance.
 
@@ -632,7 +637,7 @@ async def browse_category(
         int, Field(description="Indico category ID. Use 0 for the root.")
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     List the direct subcategories of an Indico category, with event counts.
 
@@ -654,7 +659,7 @@ async def browse_category(
 
     results = extract_results(data)
 
-    seen: dict[int, dict] = {}
+    seen: dict[int, dict[str, Any]] = {}
     for event in results:
         cid = event.get("categoryId")
         ctitle = event.get("category")
@@ -697,7 +702,7 @@ async def get_category_contributions(
             description="If true, include built-in contribution minutes. Defaults to false to keep category-wide results compact."
         ),
     ] = False,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     Get contributions from ALL events in a category within an optional date range, in a single API call.
 
@@ -777,7 +782,7 @@ async def search_category_events(
         Field(description="Maximum number of events to return (default 50, max 1000)."),
     ] = 50,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     List events in an Indico category, optionally filtered by date range and keyword.
 
@@ -817,7 +822,7 @@ async def get_event_details(
             description="Include built-in event and contribution minutes (default true). Set false to omit notes throughout the result."
         ),
     ] = True,
-) -> dict:
+) -> dict[str, Any]:
     """
     Get full metadata for an event, including its list of contributions.
 
@@ -869,7 +874,7 @@ async def get_event_contributions(
             description="Include built-in contribution minutes (default true). Set false for compact results."
         ),
     ] = True,
-) -> dict:
+) -> dict[str, Any]:
     """
     List contributions for an event.
 
@@ -933,7 +938,7 @@ async def get_event_sessions(
             description="Include built-in session-block and nested contribution minutes (default true). Set false to omit all notes."
         ),
     ] = True,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     Get the session structure for an event, with each session's contributions nested inside.
 
@@ -969,7 +974,7 @@ async def search_events_by_keyword(
         int, Field(description="Maximum results to return (default 20).")
     ] = 20,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     Full-text search for events matching a keyword.
 
@@ -1037,7 +1042,7 @@ async def list_category_info(
         int, Field(description="Indico category ID. Use 0 for the root.")
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     Get metadata about an Indico category: name, parent ID, and subcategory IDs.
 
@@ -1115,7 +1120,7 @@ async def list_event_attachments(
         int, Field(description="Pagination offset for retrieving further results.")
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     List all file attachments and links for an event (or a specific contribution).
 
@@ -1140,9 +1145,9 @@ async def list_event_attachments(
         raise ValueError(msg)
 
     event = results[0]
-    attachments: list[dict] = []
+    attachments: list[dict[str, Any]] = []
 
-    def _collect(obj: dict, context: dict) -> None:
+    def _collect(obj: dict[str, Any], context: dict[str, Any]) -> None:
         for folder in obj.get("folders", []):
             folder_title = folder.get("title", "")
             for att in folder.get("attachments", []):
@@ -1214,7 +1219,7 @@ async def download_attachment(
         ),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     Download a file attachment from Indico and save it locally.
 
@@ -1338,7 +1343,7 @@ def _mime_type(content_type: str) -> str:
 @app.tool()
 async def list_room_locations(
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     List all room booking locations (sites) known for this Indico instance.
 
@@ -1362,7 +1367,9 @@ async def list_room_locations(
         if updated_str:
             with contextlib.suppress(ValueError):
                 age_days = (_local_today() - date_.fromisoformat(updated_str)).days
-        result: dict = {"locations": sorted(cache.get("locations", {}).keys())}
+        result: dict[str, Any] = {
+            "locations": sorted(cache.get("locations", {}).keys())
+        }
         if updated_str:
             result["cache_updated"] = updated_str
         if age_days is not None:
@@ -1430,7 +1437,7 @@ async def discover_rooms(
     from_dt = (today - timedelta(days=730)).isoformat() + "T00:00"
     to_dt = (today + timedelta(days=180)).isoformat() + "T23:59"
 
-    catalogue: dict[str, list[dict]] = {}
+    catalogue: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
 
     for loc in scan_locations:
@@ -1443,7 +1450,7 @@ async def discover_rooms(
             errors.append(f"{loc}: {e}")
             continue
 
-        seen: dict[int, dict] = {}
+        seen: dict[int, dict[str, Any]] = {}
         for raw in extract_results(data):
             room = raw.get("room", {})
             if not isinstance(room, dict):
@@ -1495,7 +1502,7 @@ async def search_rooms(
         ),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     Find rooms by name and return their numeric IDs.
 
@@ -1517,7 +1524,7 @@ async def search_rooms(
     cached_locations = set(cache.get("locations", {}).keys()) if cache else set()
     use_cache = cache and (not location or location in cached_locations)
     if use_cache:
-        results = []
+        results: list[dict[str, Any]] = []
         for loc, rooms in cache.get("locations", {}).items():  # type: ignore[union-attr]
             if location and loc.lower() != location.lower():
                 continue
@@ -1586,7 +1593,7 @@ async def search_rooms(
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    seen: dict[int, dict] = {}
+    seen: dict[int, dict[str, Any]] = {}
     for raw in extract_results(data):
         room = raw.get("room", {})
         if not isinstance(room, dict):
@@ -1632,7 +1639,7 @@ async def find_available_rooms(
         Field(description="Optional room name fragment to narrow the search."),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     List rooms that are NOT already booked in a given time window.
 
@@ -1692,7 +1699,7 @@ async def find_available_rooms(
         raise ValueError(msg) from e
 
     # Build room catalogue from broad history
-    all_rooms: dict[int, dict] = {}
+    all_rooms: dict[int, dict[str, Any]] = {}
     for raw in extract_results(broad_data):
         room = raw.get("room", {})
         if not isinstance(room, dict):
@@ -1748,7 +1755,7 @@ async def get_room_reservations(
     from_dt: Annotated[str, Field(description="Start of window, YYYY-MM-DDTHH:MM.")],
     to_dt: Annotated[str, Field(description="End of window, YYYY-MM-DDTHH:MM.")],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """
     List all confirmed room reservations in a location within a time window.
 
@@ -1804,7 +1811,7 @@ async def book_room(
         ),
     ] = False,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict:
+) -> dict[str, Any]:
     """
     Create a room booking in Indico.
 
