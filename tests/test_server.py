@@ -80,17 +80,15 @@ async def test_get_category_contributions_explains_missing_scope(monkeypatch):
 async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     server.set_read_only(True)
-    try:
-        async with Client(server.app) as c:
-            names = {t.name for t in await c.list_tools()}
-            instructions = c.instructions
-    finally:
-        server.set_read_only(False)
+    async with Client(server.app) as c:
+        names = {t.name for t in await c.list_tools()}
+        instructions = c.instructions
     # download_attachment and discover_rooms write to the local disk (AF guide P5).
     assert names.isdisjoint({"book_room", "download_attachment", "discover_rooms"})
     assert "get_event_details" in names
     for hidden in ("book_room", "download_attachment", "discover_rooms"):
         assert hidden not in instructions
+    server.set_read_only(False)
     async with Client(server.app) as c:
         names = {t.name for t in await c.list_tools()}
     assert {"book_room", "download_attachment", "discover_rooms"} <= names
@@ -100,11 +98,8 @@ async def test_read_only_list_room_locations_gives_a_next_step(monkeypatch, tmp_
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
     server.set_read_only(True)
-    try:
-        async with Client(server.app) as c:
-            result = await c.call_tool("list_room_locations", {})
-    finally:
-        server.set_read_only(False)
+    async with Client(server.app) as c:
+        result = await c.call_tool("list_room_locations", {})
     assert result.data["locations"] == []
     assert "discover_rooms" not in result.data["next_step"]
 

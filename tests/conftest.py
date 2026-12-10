@@ -2,6 +2,8 @@ import os
 
 import pytest
 
+from indico_mcp import server
+
 
 @pytest.fixture(autouse=True)
 def clean_indico_env(monkeypatch):
@@ -13,3 +15,25 @@ def clean_indico_env(monkeypatch):
     for key in list(os.environ):
         if key.startswith("INDICO_"):
             monkeypatch.delenv(key)
+
+
+@pytest.fixture(autouse=True)
+def restore_server_mode():
+    """Return the module-level FastMCP app to stdio, read-write mode after each test.
+
+    configure_http_mode and set_read_only change process-wide state (auth,
+    tool visibility, instructions), which a server sets once at startup but
+    tests change many times. FastMCP has no public API to remove a transform
+    or clear its wire-schema cache, so this test-only fixture restores its
+    private state directly; nothing in the shipped module does.
+    """
+    saved_transforms = list(server.app._transforms)
+    yield
+    server.app._transforms[:] = saved_transforms
+    # Holds input schemas seen through transforms that were just removed
+    # (e.g. book_room without booked_for); fastmcp refills it on tools/list.
+    server.app._wire_input_schemas.clear()
+    server.app.auth = None
+    server._bearer_auth = False
+    server._read_only = False
+    server.app.instructions = server._instructions(http=False, read_only=False)

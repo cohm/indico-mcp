@@ -39,11 +39,8 @@ def indico_mcp_url(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", E2E_URL)
     server.configure_http_mode(Config())
     port = free_port()
-    try:
-        with serve(server.app.http_app(stateless_http=True), port):
-            yield f"http://127.0.0.1:{port}"
-    finally:
-        server.reset_http_mode()
+    with serve(server.app.http_app(stateless_http=True), port):
+        yield f"http://127.0.0.1:{port}"
 
 
 async def test_real_indico_rejects_an_unknown_token():

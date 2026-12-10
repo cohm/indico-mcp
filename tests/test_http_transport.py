@@ -104,11 +104,8 @@ def indico_mcp_url(monkeypatch, fake_indico) -> Iterator[str]:
     monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
     server.configure_http_mode(Config())
     port = free_port()
-    try:
-        with serve(server.app.http_app(stateless_http=True), port):
-            yield f"http://127.0.0.1:{port}"
-    finally:
-        server.reset_http_mode()
+    with serve(server.app.http_app(stateless_http=True), port):
+        yield f"http://127.0.0.1:{port}"
 
 
 @pytest.fixture
@@ -118,12 +115,8 @@ def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
     server.set_read_only(True)
     server.configure_http_mode(Config())
     port = free_port()
-    try:
-        with serve(server.app.http_app(stateless_http=True), port):
-            yield f"http://127.0.0.1:{port}"
-    finally:
-        server.reset_http_mode()
-        server.set_read_only(False)
+    with serve(server.app.http_app(stateless_http=True), port):
+        yield f"http://127.0.0.1:{port}"
 
 
 async def _post_initialize(url: str, token: str | None) -> httpx.Response:
@@ -228,6 +221,14 @@ def test_http_mode_refuses_multiple_instances(monkeypatch):
     assert server.app.auth is None
 
 
+def test_http_mode_cannot_be_configured_twice(monkeypatch):
+    # A second call would stack another copy of the HTTP tool transform.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.configure_http_mode(Config())
+    with pytest.raises(RuntimeError, match="already"):
+        server.configure_http_mode(Config())
+
+
 def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_TOKEN", "indp_shared")
@@ -305,22 +306,10 @@ async def test_http_mode_never_reads_a_rooms_cache_file(monkeypatch, tmp_path, f
     monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Configured Site")
     server.configure_http_mode(Config())
     port = free_port()
-    try:
-        with serve(server.app.http_app(stateless_http=True), port):
-            async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
-                result = await c.call_tool("list_room_locations", {})
-    finally:
-        server.reset_http_mode()
+    with serve(server.app.http_app(stateless_http=True), port):
+        async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
+            result = await c.call_tool("list_room_locations", {})
     assert result.data == {"locations": ["Configured Site"]}
-
-
-async def test_reset_restores_the_stdio_tool_set(indico_mcp_url):
-    server.reset_http_mode()
-    async with Client(server.app) as c:
-        names = {t.name for t in await c.list_tools()}
-    assert "download_attachment" in names
-    assert "discover_rooms" in names
-    assert "get_attachment_content" not in names
 
 
 # --- no text names a tool the caller cannot see ------------------------------

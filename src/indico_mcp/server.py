@@ -316,6 +316,8 @@ def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None
     HTTP-safe counterparts.
     """
     global _bearer_auth
+    if _bearer_auth:
+        raise RuntimeError("HTTP mode is already configured")
     if len(config.instance_names) != 1:
         raise ValueError(
             "HTTP mode serves exactly one Indico instance; "
@@ -338,17 +340,6 @@ def set_read_only(read_only: bool) -> None:
     """Hide (or restore) the tools that change state in Indico or on local disk."""
     global _read_only
     _read_only = read_only
-    _apply_mode()
-
-
-def reset_http_mode() -> None:
-    """Undo configure_http_mode (used by tests)."""
-    global _bearer_auth
-    app.auth = None
-    # FastMCP has no public way to remove a transform; this is test-only.
-    if _HTTP_TOOL_TRANSFORM in app._transforms:
-        app._transforms.remove(_HTTP_TOOL_TRANSFORM)
-    _bearer_auth = False
     _apply_mode()
 
 
