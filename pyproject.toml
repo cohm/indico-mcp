@@ -158,6 +158,10 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["T20"]
+# FastMCP tools are module-level functions, so the server keeps its startup
+# state (config, clients, transport and read-only mode) in module globals that
+# the lifespan and CLI set once.
+"src/indico_mcp/server.py" = ["PLW0603"]
 
 
 [tool.pylint]
