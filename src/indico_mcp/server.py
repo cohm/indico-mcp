@@ -1026,8 +1026,8 @@ async def get_attachment_content(
             url=download_url,
             content_included=False,
             next_step=(
-                f"The file is {e.size} bytes, over the {HTTP_MAX_ATTACHMENT_BYTES}-byte "
-                "inline limit, so its content is not included. Give the user this URL "
+                f"The file is over the {HTTP_MAX_ATTACHMENT_BYTES}-byte inline limit, "
+                "so its content is not included. Give the user this URL "
                 f"to open in a browser signed in to Indico: {download_url}"
             ),
         )

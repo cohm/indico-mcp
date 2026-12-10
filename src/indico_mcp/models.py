@@ -226,7 +226,10 @@ class AttachmentContent(BaseModel):
 
     filename: str
     content_type: str = Field(description="MIME type, without parameters.")
-    size: int = Field(description="File size in bytes.")
+    size: int = Field(description=(
+        "File size in bytes. When content_included is false and Indico did not "
+        "declare the length, a lower bound."
+    ))
     url: str = Field(description="The download_url the file was fetched from.")
     content_included: bool = Field(
         description="False when the file is over the inline limit and only its metadata is returned."

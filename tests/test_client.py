@@ -160,6 +160,44 @@ async def test_download_size_limit(client):
         await client.download(f"{BASE}/f", max_size=10)
 
 
+class CountingStream(httpx.AsyncByteStream):
+    """A response body of `chunks` chunks of `chunk_size` bytes that counts reads."""
+
+    def __init__(self, chunks: int, chunk_size: int = 4) -> None:
+        self.chunks = chunks
+        self.chunk_size = chunk_size
+        self.read = 0
+
+    async def __aiter__(self):
+        for _ in range(self.chunks):
+            self.read += 1
+            yield b"x" * self.chunk_size
+
+
+@respx.mock
+async def test_download_refuses_a_declared_oversize_body_without_reading_it(client):
+    body = CountingStream(chunks=250)
+    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(
+        200, headers={"content-length": "1000"}, stream=body))
+    with pytest.raises(FileTooLargeError, match="size limit") as exc:
+        await client.download(f"{BASE}/f", max_size=10)
+    assert exc.value.size == 1000
+    assert body.read == 0
+
+
+@respx.mock
+async def test_download_stops_reading_an_undeclared_body_once_past_the_limit(client):
+    # No Content-Length (chunked transfer): the limit must cap what is read,
+    # not only what is returned (AF guide B1).
+    body = CountingStream(chunks=10_000)
+    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(200, stream=body))
+    with pytest.raises(FileTooLargeError, match="size limit") as exc:
+        await client.download(f"{BASE}/f", max_size=10)
+    assert body.read == 3  # 12 bytes read, the first point past 10
+    assert exc.value.size == 12  # a lower bound: the rest was never read
+    assert f"{BASE}/f" in str(exc.value)  # the next step: open it in a browser
+
+
 @respx.mock
 async def test_download_size_limit_error_carries_the_file_metadata(client):
     # A caller that refuses the content can still tell the user what the file is.
