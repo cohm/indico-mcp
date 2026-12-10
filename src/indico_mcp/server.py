@@ -424,6 +424,15 @@ def _rooms_cache_path(instance_name: str) -> Path:
     return cache_dir / f"{instance_name}_rooms.json"
 
 
+def _local_today() -> date_:
+    """Today's date in the server's local time zone, as date.today() gives.
+
+    Room-booking windows are reckoned from this; it goes through an aware
+    datetime only so the time zone it depends on is explicit.
+    """
+    return datetime_.now().astimezone().date()
+
+
 def _load_rooms_cache(instance_name: str) -> dict | None:
     # Over HTTP the catalogue file would be shared by every caller, so room
     # tools work from configured locations and live lookups only.
@@ -1352,7 +1361,7 @@ async def list_room_locations(
         age_days: int | None = None
         if updated_str:
             with contextlib.suppress(ValueError):
-                age_days = (date_.today() - date_.fromisoformat(updated_str)).days
+                age_days = (_local_today() - date_.fromisoformat(updated_str)).days
         result: dict = {"locations": sorted(cache.get("locations", {}).keys())}
         if updated_str:
             result["cache_updated"] = updated_str
@@ -1417,7 +1426,7 @@ async def discover_rooms(
         )
         raise ValueError(msg)
 
-    today = date_.today()
+    today = _local_today()
     from_dt = (today - timedelta(days=730)).isoformat() + "T00:00"
     to_dt = (today + timedelta(days=180)).isoformat() + "T23:59"
 
@@ -1565,7 +1574,7 @@ async def search_rooms(
 
     # Fallback: scan reservation history — finds all rooms regardless of name,
     # but only rooms with at least one booking in the past year appear.
-    today = date_.today()
+    today = _local_today()
     from_dt = (today - timedelta(days=365)).isoformat() + "T00:00"
     to_dt = (today + timedelta(days=90)).isoformat() + "T23:59"
 
@@ -1642,9 +1651,10 @@ async def find_available_rooms(
 
     # Validate date and time inputs before making any API calls.
     try:
-        datetime_.strptime(date, "%Y-%m-%d")
-        datetime_.strptime(from_time, "%H:%M")
-        datetime_.strptime(to_time, "%H:%M")
+        # Parsed only to validate the format; the naive values are discarded.
+        datetime_.strptime(date, "%Y-%m-%d")  # noqa: DTZ007
+        datetime_.strptime(from_time, "%H:%M")  # noqa: DTZ007
+        datetime_.strptime(to_time, "%H:%M")  # noqa: DTZ007
     except ValueError as exc:
         msg = (
             f"Invalid date or time format: {exc}. "
@@ -1660,7 +1670,7 @@ async def find_available_rooms(
 
     # Discover all known rooms from a broad reservation window, and check
     # conflicts in the specific window — two calls in parallel.
-    today = date_.today()
+    today = _local_today()
     broad_from = (today - timedelta(days=365)).isoformat() + "T00:00"
     broad_to = (today + timedelta(days=90)).isoformat() + "T23:59"
 
