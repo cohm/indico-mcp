@@ -1,31 +1,71 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.26", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "indico-mcp"
-version = "0.1.0"
+authors = [
+  { name = "Christian Ohm", email = "christian.ohm@cern.ch" },
+]
 description = "MCP server for the Indico meeting agenda system"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering",
+  "Typing :: Typed",
+]
+dynamic = ["version"]
 dependencies = [
-    "fastmcp>=4.0.4,<5",
-    "httpx>=0.27",
-    "python-dotenv>=1.0",
-    "pydantic>=2.0",
+  "fastmcp>=4.0.4,<5",
+  "httpx>=0.27",
+  "python-dotenv>=1.0",
+  "pydantic>=2.0",
 ]
 
 [project.scripts]
 indico-mcp = "indico_mcp.server:main"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/indico_mcp"]
+[project.urls]
+Documentation = "https://indico-mcp.readthedocs.io/"
+Homepage = "https://github.com/cohm/indico-mcp"
+"Bug Tracker" = "https://github.com/cohm/indico-mcp/issues"
+Changelog = "https://github.com/cohm/indico-mcp/releases"
+
 
 [dependency-groups]
-dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.23",
-    "respx>=0.21",
+test = [
+  "pytest >=9",
+  "pytest-cov >=7",
+  "pytest-asyncio >=0.24",
+  "respx >=0.21",
 ]
+dev = [
+  { include-group = "test" },
+]
+docs = [
+    "zensical>=0.0.20",
+]
+
+
+[tool.hatch]
+version.source = "vcs"
+build.hooks.vcs.version-file = "src/indico_mcp/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/indico_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
