@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -433,7 +434,9 @@ def _load_rooms_cache(instance_name: str) -> dict | None:
         return None
     try:
         return json.loads(path.read_text())
-    except Exception:
+    except (OSError, ValueError):
+        # An unreadable or corrupt cache is treated as absent (JSONDecodeError
+        # and UnicodeDecodeError are ValueErrors).
         return None
 
 
@@ -1348,10 +1351,8 @@ async def list_room_locations(
         updated_str = cache.get("updated", "")
         age_days: int | None = None
         if updated_str:
-            try:
+            with contextlib.suppress(ValueError):
                 age_days = (date_.today() - date_.fromisoformat(updated_str)).days
-            except ValueError:
-                pass
         result: dict = {"locations": sorted(cache.get("locations", {}).keys())}
         if updated_str:
             result["cache_updated"] = updated_str
@@ -1511,9 +1512,11 @@ async def search_rooms(
         for loc, rooms in cache.get("locations", {}).items():  # type: ignore[union-attr]
             if location and loc.lower() != location.lower():
                 continue
-            for r in rooms:
-                if name_filter is None or name_filter.lower() in r["full_name"].lower():
-                    results.append({**r, "location": loc})
+            results.extend(
+                {**r, "location": loc}
+                for r in rooms
+                if name_filter is None or name_filter.lower() in r["full_name"].lower()
+            )
         # When the requested location is definitively present in the cache, trust
         # the cache result (returning an empty list if nothing matched). Only fall
         # through to the live API when no location was specified and the cache

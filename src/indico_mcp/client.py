@@ -379,8 +379,8 @@ class IndicoClient:
                 cd = resp.headers.get("content-disposition", "")
                 if "filename=" in cd:
                     # Parse filename from header (handles both quoted and unquoted)
-                    for part in cd.split(";"):
-                        part = part.strip()
+                    for raw_part in cd.split(";"):
+                        part = raw_part.strip()
                         if part.startswith("filename="):
                             filename = part.split("=", 1)[1].strip().strip('"')
                             break
