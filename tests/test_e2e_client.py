@@ -3,7 +3,7 @@ End-to-end tests against a real Indico instance.
 
 Opt-in, because they need network access:
 
-    INDICO_E2E_URL=https://indico.cern.ch uv run pytest tests/test_e2e_indico.py -v
+    INDICO_E2E_URL=https://indico.cern.ch uv run pytest tests/test_e2e_client.py -v
 """
 
 import os
