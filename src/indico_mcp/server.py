@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import tempfile
 import urllib.parse
@@ -234,6 +235,17 @@ def _instance_field() -> Any:
 # returns only events the token can see, so a 403 never leaks data there.
 _FALLBACK_STATUSES = frozenset({403, 404, 405})
 
+# Hard cap on search API pages fetched per call, whatever page count the server reports.
+_MAX_SEARCH_PAGES = 10
+
+# Title matches considered by find_events_by_title when a date filter is given.
+_DATE_FILTER_WINDOW = 100
+
+
+def _search_result(items: list[dict], note: str | None = None) -> dict:
+    """Search tool result: items plus an explicit truncation flag and note."""
+    return {"items": items, "truncated": note is not None, "note": note}
+
 
 async def _export_events(client: IndicoClient, event_ids: list[int], **params: Any) -> list[dict]:
     """
@@ -312,7 +324,7 @@ async def find_events_by_title(
     to_date: Annotated[str | None, Field(description="End date filter, YYYY-MM-DD.")] = None,
     limit: Annotated[int, Field(description="Maximum results to return (default 10).")] = 10,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> dict:
     """
     Search for events by title across the entire Indico instance.
 
@@ -325,13 +337,14 @@ async def find_events_by_title(
     meetings live so you can pass that ID to other tools.
 
     Results are the most recent matches first. With a date filter, only the 100
-    most recent title matches are considered.
+    most recent title matches are considered; `truncated` and `note` say when that
+    window was full, so older events in the range may be missing.
     """
     client = _client(instance)
     encoded = urllib.parse.quote(title, safe="")
     # The title search ignores from/to, so with a date filter fetch a wider batch
     # and let the event export (which honours from/to) drop the rest.
-    search_limit = 100 if from_date or to_date else min(limit, 100)
+    search_limit = _DATE_FILTER_WINDOW if from_date or to_date else min(limit, 100)
     try:
         data = await client.export(
             f"event/search/{encoded}", limit=search_limit, order="start", descending="yes"
@@ -341,7 +354,14 @@ async def find_events_by_title(
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    return events[:limit]
+    note = None
+    if (from_date or to_date) and len(event_ids) >= _DATE_FILTER_WINDOW:
+        note = (
+            f"Only the {_DATE_FILTER_WINDOW} most recent events matching '{title}' were "
+            "checked against the date range; older matches may be missing. Use a more "
+            "specific title to see them."
+        )
+    return _search_result(events[:limit], note)
 
 
 @app.tool()
@@ -606,27 +626,37 @@ async def search_events_by_keyword(
     keyword: Annotated[str, Field(description="Search term.")],
     limit: Annotated[int, Field(description="Maximum results to return (default 20).")] = 20,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict]:
+) -> dict:
     """
     Full-text search for events matching a keyword.
 
     Uses the Indico search API if available, otherwise falls back to the
     legacy title-search export endpoint (also when the token lacks the
     read:everything scope the search API needs). Returns matching events
-    with id, title, category, dates, and URL.
+    with id, title, category, dates, and URL. `truncated` and `note` say when
+    paging stopped before `limit` matches were collected.
     """
     client = _client(instance)
     limit = min(limit, 100)
 
     # Try the modern search API first
     event_ids: list[int] = []
+    hit_page_cap = False
     try:
         # Search API returns {"results": [{"event_id": ..., ...}], "pages": n}, one page at a time
         page = 1
+        max_pages = _MAX_SEARCH_PAGES
         while len(event_ids) < limit:
             data = await client.get("search/api/search", q=keyword, type="event", page=page)
-            event_ids += [r["event_id"] for r in data.get("results", []) if r.get("event_id")]
+            hits = data.get("results", [])
+            event_ids += [r["event_id"] for r in hits if r.get("event_id")]
+            if page == 1 and hits:
+                # Pages are fixed-size, so limit needs at most ceil(limit / page size) of them.
+                max_pages = min(math.ceil(limit / len(hits)), _MAX_SEARCH_PAGES)
             if page >= data.get("pages", 0):
+                break
+            if page >= max_pages:
+                hit_page_cap = len(event_ids) < limit
                 break
             page += 1
     except IndicoError as e:
@@ -635,16 +665,23 @@ async def search_events_by_keyword(
         # Search API not available on this instance or to this token, fall through to legacy
     if event_ids:
         try:
-            return await _export_events(client, event_ids[:limit])
+            events = await _export_events(client, event_ids[:limit])
         except IndicoError as e:
             raise ValueError(str(e)) from e
+        note = None
+        if hit_page_cap:
+            note = (
+                f"Stopped after {page} search pages with {len(event_ids)} of {limit} "
+                "requested matches; use a more specific keyword."
+            )
+        return _search_result(events, note)
 
     # Legacy: search via the export title-search endpoint
     try:
         encoded = urllib.parse.quote(keyword, safe="")
         data = await client.export(f"event/search/{encoded}", limit=limit)
         results = extract_results(data)
-        return [normalize_event(r) for r in results[:limit]]
+        return _search_result([normalize_event(r) for r in results[:limit]])
     except IndicoError as e:
         raise ValueError(str(e)) from e
 

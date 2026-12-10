@@ -37,22 +37,30 @@ async def mcp(monkeypatch):
 class TestFindEventsByTitleOnIndico:
     async def test_reveals_category_of_ichep_2024(self, mcp):
         result = await mcp.call_tool("find_events_by_title", {"title": "ICHEP 2024", "limit": 5})
-        events = {e["id"]: e for e in result.structured_content["result"]}
+        events = {e["id"]: e for e in result.structured_content["items"]}
         assert events[ICHEP_2024_ID]["category_id"] == CONFERENCES_CATEGORY_ID
 
     async def test_date_filter(self, mcp):
         result = await mcp.call_tool("find_events_by_title", {
             "title": "ICHEP", "from_date": "2024-01-01", "to_date": "2024-12-31", "limit": 10,
         })
-        events = result.structured_content["result"]
+        events = result.structured_content["items"]
         assert ICHEP_2024_ID in {e["id"] for e in events}
         assert all(e["start"].startswith("2024-") for e in events)
+
+    async def test_full_date_window_is_announced(self, mcp):
+        # "meeting" matches far more than 100 titles, so a 2010 range cannot be covered.
+        result = await mcp.call_tool("find_events_by_title", {
+            "title": "meeting", "from_date": "2010-01-01", "to_date": "2010-12-31",
+        })
+        assert result.structured_content["truncated"] is True
+        assert "100 most recent" in result.structured_content["note"]
 
 
 class TestSearchEventsByKeywordOnIndico:
     async def test_returns_events_with_categories(self, mcp):
         result = await mcp.call_tool("search_events_by_keyword", {"keyword": "ICHEP 2024", "limit": 3})
-        events = result.structured_content["result"]
+        events = result.structured_content["items"]
         assert 1 <= len(events) <= 3
         assert all("category_id" in e for e in events)
 

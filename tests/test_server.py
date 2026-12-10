@@ -116,9 +116,11 @@ async def test_find_events_by_title_uses_title_search_then_event_export(http_cli
                                     raw_event(2, "ICHEP 2024", 6725)])
     )
 
-    events = await server.find_events_by_title("ICHEP 2024", limit=5)
+    result = await server.find_events_by_title("ICHEP 2024", limit=5)
 
-    assert [(e["id"], e["category_id"]) for e in events] == [("2", 6725), ("1", 7)]
+    assert [(e["id"], e["category_id"]) for e in result["items"]] == [("2", 6725), ("1", 7)]
+    assert result["truncated"] is False
+    assert result["note"] is None
     assert dict(search.calls.last.request.url.params) == {
         "limit": "5", "order": "start", "descending": "yes",
     }
@@ -136,11 +138,12 @@ async def test_find_events_by_title_applies_dates_via_event_export(http_client):
         return_value=export_result([raw_event(2, "ICHEP", 6725)])
     )
 
-    events = await server.find_events_by_title(
+    result = await server.find_events_by_title(
         "ICHEP", from_date="2024-01-01", to_date="2024-12-31", limit=1,
     )
 
-    assert [e["id"] for e in events] == ["2"]
+    assert [e["id"] for e in result["items"]] == ["2"]
+    assert result["truncated"] is False
     assert search.calls.last.request.url.params["limit"] == "100"
     assert dict(details.calls.last.request.url.params) == {
         "from": "2024-01-01", "to": "2024-12-31",
@@ -150,7 +153,7 @@ async def test_find_events_by_title_applies_dates_via_event_export(http_client):
 @respx.mock
 async def test_find_events_by_title_no_matches(http_client):
     respx.get(f"{BASE}/export/event/search/nothing.json").mock(return_value=export_result([]))
-    assert await server.find_events_by_title("nothing") == []
+    assert (await server.find_events_by_title("nothing"))["items"] == []
     assert len(respx.calls) == 1
 
 
@@ -167,9 +170,10 @@ async def test_search_events_by_keyword_uses_search_api_pages(http_client):
                                     raw_event(12, "B", 2)])
     )
 
-    events = await server.search_events_by_keyword("higgs", limit=3)
+    result = await server.search_events_by_keyword("higgs", limit=3)
 
-    assert [e["id"] for e in events] == ["11", "12", "13"]
+    assert [e["id"] for e in result["items"]] == ["11", "12", "13"]
+    assert result["truncated"] is False
     assert [dict(c.request.url.params) for c in search.calls] == [
         {"q": "higgs", "type": "event", "page": "1"},
         {"q": "higgs", "type": "event", "page": "2"},
@@ -187,9 +191,9 @@ async def test_search_events_by_keyword_falls_back_to_title_search(http_client, 
         return_value=export_result([raw_event(5, "Higgs", 1)])
     )
 
-    events = await server.search_events_by_keyword("higgs", limit=2)
+    result = await server.search_events_by_keyword("higgs", limit=2)
 
-    assert [e["id"] for e in events] == ["5"]
+    assert [e["id"] for e in result["items"]] == ["5"]
     assert legacy.calls.last.request.url.params["limit"] == "2"
 
 
@@ -269,3 +273,67 @@ async def test_search_events_by_keyword_refused_twice_is_an_error(http_client):
     with pytest.raises(ValueError) as exc:
         await server.search_events_by_keyword("higgs")
     assert exc.value.__cause__.status_code == 403
+
+
+@respx.mock
+async def test_find_events_by_title_announces_full_date_window(http_client):
+    # 100 title matches fill the window, so older matches in range may be missing.
+    respx.get(f"{BASE}/export/event/search/meeting.json").mock(
+        return_value=export_result([{"id": i, "title": "meeting"} for i in range(100, 0, -1)])
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(1, "meeting", 1)])
+    )
+
+    result = await server.find_events_by_title("meeting", from_date="2010-01-01", to_date="2010-12-31")
+
+    assert [e["id"] for e in result["items"]] == ["1"]
+    assert result["truncated"] is True
+    assert "100 most recent" in result["note"]
+
+
+@respx.mock
+async def test_search_events_by_keyword_page_cap(http_client):
+    # Pages here hold a single hit and the server claims 1000 pages; paging stops
+    # at the hard cap and says so.
+    search = respx.get(f"{BASE}/search/api/search").mock(side_effect=lambda request: httpx.Response(
+        200, json={"pages": 1000, "results": [{"event_id": int(request.url.params["page"])}]},
+    ))
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(i, "E", 1) for i in range(1, 11)])
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=50)
+
+    assert search.call_count == server._MAX_SEARCH_PAGES
+    assert len(result["items"]) == server._MAX_SEARCH_PAGES
+    assert result["truncated"] is True
+    assert "search pages" in result["note"]
+
+
+@respx.mock
+async def test_search_events_by_keyword_pages_needed_for_limit(http_client):
+    # With 10 hits per page, limit=15 needs ceil(15 / 10) = 2 pages.
+    search = respx.get(f"{BASE}/search/api/search").mock(side_effect=lambda request: httpx.Response(
+        200, json={"pages": 50, "results": [{"event_id": 1}] * 10},
+    ))
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(1, "E", 1)])
+    )
+
+    await server.search_events_by_keyword("higgs", limit=15)
+
+    assert search.call_count == 2
+
+
+@respx.mock
+async def test_search_events_by_keyword_empty_pages_stop_at_cap(http_client):
+    search = respx.get(f"{BASE}/search/api/search").mock(
+        return_value=httpx.Response(200, json={"pages": 1000, "results": []})
+    )
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(return_value=export_result([]))
+
+    result = await server.search_events_by_keyword("higgs")
+
+    assert search.call_count == server._MAX_SEARCH_PAGES
+    assert result["items"] == []
