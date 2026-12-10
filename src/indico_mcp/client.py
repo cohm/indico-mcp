@@ -108,6 +108,8 @@ class FileTooLargeError(IndicoError):
 
 
 class IndicoClient:
+    """Async client for one Indico instance's export, REST and web endpoints."""
+
     def __init__(
         self,
         instance: InstanceConfig,

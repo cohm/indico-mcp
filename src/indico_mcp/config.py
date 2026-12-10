@@ -31,6 +31,8 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 @dataclass
 class InstanceConfig:
+    """Connection settings for one configured Indico instance."""
+
     name: str
     base_url: str
     token: str | None
@@ -42,6 +44,8 @@ def _parse_locations(value: str) -> list[str]:
 
 
 class Config:
+    """The Indico instances configured through INDICO_* environment variables."""
+
     def __init__(self) -> None:
         self._instances: dict[str, InstanceConfig] = {}
         self._default: str = ""

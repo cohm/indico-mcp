@@ -35,6 +35,11 @@ Transports (--transport):
   (see auth.py).
 """
 
+# FastMCP tools are module-level functions, so the whole server is one module
+# whose startup state (config, clients, transport and read-only mode) lives in
+# module globals set once by the lifespan and the CLI.
+# pylint: disable=too-many-lines,global-statement
+
 from __future__ import annotations
 
 import argparse
@@ -89,6 +94,8 @@ load_dotenv()
 # Application lifecycle
 # ---------------------------------------------------------------------------
 
+# Mutable server state, not constants, despite being module-level.
+# pylint: disable=invalid-name
 _config: Config | None = None
 _clients: dict[str, IndicoClient] = {}
 # True when serving over HTTP, where each request authenticates with the
@@ -97,6 +104,7 @@ _bearer_auth: bool = False
 # True under --read-only, which hides the tools that change state anywhere:
 # in Indico (book_room) or on the local disk (download_attachment, discover_rooms).
 _read_only: bool = False
+# pylint: enable=invalid-name
 
 # Tool tags that decide which tools a transport exposes.
 # Tools that write to the server's filesystem. Fine for a local stdio server,
@@ -163,7 +171,7 @@ def _credential_hint(instance: InstanceConfig) -> str:
 
 
 @asynccontextmanager
-async def lifespan(server: FastMCP) -> AsyncIterator[None]:  # noqa: ARG001
+async def lifespan(server: FastMCP) -> AsyncIterator[None]:  # noqa: ARG001  # pylint: disable=unused-argument
     global _config, _clients
     _config = Config()
     token_provider = _caller_token if _bearer_auth else None
@@ -344,7 +352,7 @@ app = FastMCP(
 
 
 @app.custom_route("/healthz", methods=["GET"])
-async def healthz(request: Request) -> PlainTextResponse:  # noqa: ARG001
+async def healthz(request: Request) -> PlainTextResponse:  # noqa: ARG001  # pylint: disable=unused-argument
     return PlainTextResponse("ok")
 
 
@@ -1897,7 +1905,7 @@ _apply_mode()
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="indico-mcp", description=__doc__.split("\n\n")[0]
+        prog="indico-mcp", description=__doc__.split("\n\n", maxsplit=1)[0]
     )
     parser.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address")
