@@ -297,8 +297,8 @@ async def test_a_refused_token_is_not_reported_as_missing(client):
 
 @respx.mock
 async def test_default_hints_do_not_assume_a_configuration_mode(anon_client):
-    # The same client serves stdio (INDICO_TOKEN) and, later, HTTP mode (a
-    # per-caller token), so the default hint must not name either mechanism.
+    # The same client serves stdio (INDICO_TOKEN) and HTTP mode (a per-caller
+    # token), so the default hint must not name either mechanism.
     respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
     with pytest.raises(IndicoError) as exc:
         await anon_client.export("event/1")
@@ -318,3 +318,36 @@ async def test_credential_hint_replaces_the_default():
             await c.export("event/1")
     finally:
         await c.aclose()
+
+
+def test_credential_hint_is_keyword_only():
+    # A positional second argument (e.g. a token provider) must not silently
+    # become the hint text.
+    with pytest.raises(TypeError):
+        IndicoClient(InstanceConfig(name="default", base_url=BASE, token=None), "hint")
+
+
+@respx.mock
+async def test_a_token_sent_per_request_is_not_reported_as_missing(anon_client):
+    # The client has no default Authorization header here; the token is added
+    # to each request, as a per-caller token provider does.
+    async def add_token(request: httpx.Request) -> None:
+        request.headers["Authorization"] = "Bearer per-request"
+
+    anon_client._http.event_hooks["request"].append(add_token)
+    route = respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    with pytest.raises(IndicoError, match="Indico rejected the token") as exc:
+        await anon_client.export("event/1")
+    assert route.calls.last.request.headers["Authorization"] == "Bearer per-request"
+    assert "No token is configured" not in str(exc.value)
+
+
+@pytest.mark.parametrize("resp", [
+    httpx.Response(400, json={"error": "insufficient_scope", "error_description": "more"}),
+    httpx.Response(200, text="<html></html>", headers={"content-type": "text/html"}),
+], ids=["insufficient_scope", "html"])
+async def test_an_unknown_scope_is_named_verbatim(client, resp):
+    resp.request = httpx.Request("GET", f"{BASE}/export/event/1.json",
+                                 headers={"Authorization": "Bearer secret"})
+    with pytest.raises(IndicoError, match="'read:everything' scope"):
+        client._raise_for_indico_error(resp, "event 1", scope="read:everything")

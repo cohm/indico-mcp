@@ -84,7 +84,7 @@ class IndicoError(Exception):
 
 
 class IndicoClient:
-    def __init__(self, instance: InstanceConfig, credential_hint: str | None = None) -> None:
+    def __init__(self, instance: InstanceConfig, *, credential_hint: str | None = None) -> None:
         self._base_url = instance.base_url
         self._credential_hint = credential_hint or default_credential_hint(instance.base_url)
         self._base_host = urlparse(instance.base_url).netloc
@@ -116,7 +116,9 @@ class IndicoClient:
         requested; ``expect_json`` makes an HTML answer (a login page) an error.
         """
         status = resp.status_code
-        has_token = "Authorization" in self._http.headers
+        # Check the request actually sent: a token may be added per request
+        # rather than set as a client default.
+        has_token = "Authorization" in resp.request.headers
         hint = self._credential_hint
 
         if resp.is_client_error and (oauth := _oauth_error(resp)):
@@ -124,9 +126,11 @@ class IndicoClient:
             detail = f"{error}: {description}" if description else error
             scope_hint = ""
             if error == "insufficient_scope" and scope:
-                scope_hint = (
-                    f" This request needs the '{scope}' scope, which only "
-                    f"{_SCOPE_TOKEN_TYPES[scope]} tokens grant ('Everything' tokens do not)."
+                token_types = _SCOPE_TOKEN_TYPES.get(scope)
+                scope_hint = f" This request needs the '{scope}' scope" + (
+                    f", which only {token_types} tokens grant ('Everything' tokens do not)."
+                    if token_types
+                    else "."
                 )
             raise IndicoError(f"Indico rejected the token: {detail}.{scope_hint} {hint}", status)
 
@@ -166,11 +170,12 @@ class IndicoClient:
                     f"probably a login page. {no_token}",
                     status,
                 )
-            scope_note = (
-                f" The token may lack the '{scope}' scope ({_SCOPE_TOKEN_TYPES[scope]} tokens)."
-                if scope
-                else ""
-            )
+            scope_note = ""
+            if scope:
+                token_types = _SCOPE_TOKEN_TYPES.get(scope)
+                scope_note = f" The token may lack the '{scope}' scope" + (
+                    f" ({token_types} tokens)." if token_types else "."
+                )
             raise IndicoError(
                 f"Indico returned HTML instead of JSON for {context}.{scope_note}", status
             )
