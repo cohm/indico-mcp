@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 
 
 class IndicoUnavailableError(IndicoError):
-    """Indico could not answer a token check (network error or 5xx)."""
+    """Indico could not answer a token check (network error, 5xx or unreadable reply)."""
 
 
 class _IndicoUnavailableMiddleware:
@@ -73,10 +73,10 @@ class IndicoTokenVerifier(TokenVerifier):
     cached, so a token the user just re-authorised works immediately.
 
     Only a definite refusal from Indico (401/403, or ``null`` user) rejects
-    the token. A network error or 5xx raises ``IndicoUnavailableError``
-    instead, which the transport answers with 503: an Indico outage must not
-    look like a revoked token, or clients would throw away credentials that are
-    still valid.
+    the token. A network error, a 5xx or an unreadable reply raises
+    ``IndicoUnavailableError`` instead, which the transport answers with 503:
+    an Indico outage must not look like a revoked token, or clients would throw
+    away credentials that are still valid.
     """
 
     def __init__(
@@ -118,15 +118,30 @@ class IndicoTokenVerifier(TokenVerifier):
             ) from exc
 
         if resp.status_code in (401, 403):
+            # Never log the token itself; the status is enough to tell a
+            # revoked token (401) from one lacking scope (403).
+            log.warning("Token refused: Indico answered HTTP %d at %s", resp.status_code, self._user_url)
             return None
         if not resp.is_success:
             raise IndicoUnavailableError(
                 f"Indico returned HTTP {resp.status_code} verifying a token", resp.status_code
             )
 
-        user = resp.json()
-        if not isinstance(user, dict) or user.get("id") is None:
+        try:
+            user = resp.json()
+        except ValueError as exc:
+            # A 200 that is not JSON (an HTML maintenance or login page) says
+            # nothing about the token, so it is an outage, not a refusal.
+            raise IndicoUnavailableError(
+                f"Indico returned a non-JSON reply verifying a token at {self._user_url}"
+            ) from exc
+        if user is None:
+            log.warning("Token refused: Indico returned no user at %s", self._user_url)
             return None
+        if not isinstance(user, dict) or user.get("id") is None:
+            raise IndicoUnavailableError(
+                f"Indico returned an unexpected reply verifying a token at {self._user_url}"
+            )
 
         access = AccessToken(
             token=token,

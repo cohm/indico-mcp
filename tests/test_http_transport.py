@@ -25,6 +25,7 @@ from indico_mcp.config import Config
 
 GOOD = "good-token"
 DOWN = "indico-is-down"
+MAINTENANCE = "indico-serves-a-maintenance-page"
 
 INITIALIZE = {
     "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -54,6 +55,8 @@ def fake_indico() -> Iterator[FakeIndico]:
                                  "last_name": "Ser", "admin": False})
         if auth == f"Bearer {DOWN}":
             return Response(status_code=503)
+        if auth == f"Bearer {MAINTENANCE}":
+            return Response("<html>maintenance</html>", media_type="text/html")
         return JSONResponse({"error": "invalid_token"}, status_code=401)
 
     async def export_event(request: Request) -> Response:
@@ -111,6 +114,14 @@ async def test_indico_outage_is_503_not_401(indico_mcp_url, caplog):
     assert resp.json()["error"] == "temporarily_unavailable"
     assert [(r.name, r.levelname) for r in caplog.records] == [("indico_mcp.auth", "WARNING")]
     assert "HTTP 503" in caplog.records[0].getMessage()
+
+
+async def test_malformed_token_check_reply_is_503_not_500(indico_mcp_url, caplog):
+    with caplog.at_level(logging.WARNING):
+        resp = await _post_initialize(indico_mcp_url, MAINTENANCE)
+    assert resp.status_code == 503
+    assert resp.json()["error"] == "temporarily_unavailable"
+    assert [(r.name, r.levelname) for r in caplog.records] == [("indico_mcp.auth", "WARNING")]
 
 
 async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico):
