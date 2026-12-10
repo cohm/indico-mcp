@@ -1,13 +1,18 @@
 # indico-mcp
 
+<!-- --8<-- [start:intro] -->
+
 An MCP (Model Context Protocol) server for the [Indico](https://getindico.io/)
 meeting agenda system, letting AI agents search event categories, browse
 agendas, and extract contribution and session details.
 
 Works with any Indico instance — configure multiple instances simultaneously and
 switch between them per tool call.
+<!-- --8<-- [end:intro] -->
 
 ## Tools
+
+<!-- --8<-- [start:tools] -->
 
 | Tool                         | Description                                                                                                                                           |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -34,6 +39,9 @@ switch between them per tool call.
 
 All tools accept an optional `instance` parameter to select which Indico server
 to query.
+<!-- --8<-- [end:tools] -->
+
+<!-- --8<-- [start:installation] -->
 
 ## Requirements
 
@@ -47,6 +55,10 @@ git clone <repo>
 cd indico-mcp
 uv sync
 ```
+
+<!-- --8<-- [end:installation] -->
+
+<!-- --8<-- [start:configuration] -->
 
 ## Configuration
 
@@ -131,6 +143,10 @@ file is missing when a room operation is requested.
 > the deprecated system is the old API _key_ (a separate, shorter token found
 > under My Profile → HTTP API).
 
+<!-- --8<-- [end:configuration] -->
+
+<!-- --8<-- [start:connecting] -->
+
 ## Connecting to Claude
 
 Run `claude add indico -- uv run --directory /path/to/indico-mcp indico-mcp` or
@@ -169,6 +185,10 @@ pass configuration directly via the `env` block in the MCP config:
   }
 }
 ```
+
+<!-- --8<-- [end:connecting] -->
+
+<!-- --8<-- [start:http-server] -->
 
 ## Running as a shared HTTP server
 
@@ -223,8 +243,11 @@ the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,
 so a shared token can never be served to every caller. Run one server per
 instance.
 
-To run the end-to-end tests against a real instance, see
-`tests/test_e2e_indico.py`.
+To run the end-to-end tests against a real instance, see `tests/integration/`
+(`pixi run test-slow`).
+<!-- --8<-- [end:http-server] -->
+
+<!-- --8<-- [start:usage] -->
 
 ## Usage examples
 
@@ -272,6 +295,10 @@ list_event_attachments(event_id=1234567, contribution_id=42, instance="cern")
 download_attachment(download_url="https://indico.cern.ch/event/.../file.pdf")
 ```
 
+<!-- --8<-- [end:usage] -->
+
+<!-- --8<-- [start:how-it-works] -->
+
 ## How it works
 
 The server uses the
@@ -307,6 +334,9 @@ contributions. `get_category_contributions` defaults to `include_notes=False` to
 keep category-wide results compact, with explicit opt-in using `True`. Note
 inclusion is independent of `include_attachments`. This controls the MCP output;
 it does not exclude notes from Indico's underlying export response.
+<!-- --8<-- [end:how-it-works] -->
+
+<!-- --8<-- [start:privacy] -->
 
 ## Data Sensitivity & Privacy
 
@@ -353,6 +383,7 @@ The `book_room` tool creates **real reservations** immediately. Always confirm
 all booking details with the user before calling `book_room` with
 `dry_run=False`, and never retry automatically on network failures — each retry
 may create a duplicate booking.
+<!-- --8<-- [end:privacy] -->
 
 ## Contributing
 
