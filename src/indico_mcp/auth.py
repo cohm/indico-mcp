@@ -123,8 +123,13 @@ class IndicoTokenVerifier(TokenVerifier):
             log.warning("Token refused: Indico answered HTTP %d at %s", resp.status_code, self._user_url)
             return None
         if not resp.is_success:
+            # Redirects are not followed, so the token never goes to another
+            # host; name the target so a wrong base URL shows in the log.
+            location = resp.headers.get("location")
+            redirect = f" (redirect to {location})" if location else ""
             raise IndicoUnavailableError(
-                f"Indico returned HTTP {resp.status_code} verifying a token", resp.status_code
+                f"Indico returned HTTP {resp.status_code} verifying a token{redirect}",
+                resp.status_code,
             )
 
         try:

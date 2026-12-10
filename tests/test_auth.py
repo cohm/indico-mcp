@@ -103,6 +103,17 @@ async def test_indico_server_error_raises_instead_of_rejecting(verifier, status)
 
 
 @respx.mock
+async def test_redirect_is_not_followed_and_names_its_target(verifier):
+    # Following it could send the token to another host. Naming the target in
+    # the 503 makes a misconfigured base URL (http:// redirected to https://)
+    # diagnosable from the log.
+    respx.get(USER_URL).mock(return_value=httpx.Response(
+        302, headers={"location": "https://login.example/"}))
+    with pytest.raises(IndicoUnavailableError, match="https://login.example/"):
+        await verifier.verify_token("tok")
+
+
+@respx.mock
 async def test_network_error_raises_instead_of_rejecting(verifier):
     respx.get(USER_URL).mock(side_effect=httpx.ConnectError("boom"))
     with pytest.raises(IndicoUnavailableError):
