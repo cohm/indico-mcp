@@ -20,7 +20,6 @@ import httpx
 
 from .config import InstanceConfig
 
-
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
 _OAUTH_ERROR_RE = re.compile(r"OAuth error: ([a-z_]+)(?::\s*([^<]*))?")

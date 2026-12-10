@@ -45,7 +45,9 @@ import os
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
-from datetime import date as date_, datetime as datetime_, timedelta
+from datetime import date as date_
+from datetime import datetime as datetime_
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -1306,7 +1308,7 @@ async def get_attachment_content(
 
 def _mime_type(content_type: str) -> str:
     """A Content-Type header without its parameters (e.g. charset)."""
-    return content_type.split(";")[0].strip() or "application/octet-stream"
+    return content_type.split(";", maxsplit=1)[0].strip() or "application/octet-stream"
 
 
 # ---------------------------------------------------------------------------

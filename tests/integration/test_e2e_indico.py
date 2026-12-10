@@ -18,9 +18,9 @@ import os
 
 import httpx
 import pytest
+from _servers import free_port, serve
 from fastmcp import Client
 
-from _servers import free_port, serve
 from indico_mcp import server
 from indico_mcp.auth import IndicoTokenVerifier
 from indico_mcp.config import Config

@@ -5,7 +5,6 @@ import pytest
 import respx
 
 from indico_mcp.auth import IndicoTokenVerifier, IndicoUnavailableError
-from indico_mcp.client import IndicoError
 
 BASE = "https://indico.example"
 USER_URL = f"{BASE}/api/user/"

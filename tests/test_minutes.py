@@ -8,7 +8,6 @@ from indico_mcp.models import (
     normalize_session,
 )
 
-
 EVENT_NOTE = {
     "html": "<p>Event minutes &amp; decisions</p>",
     "url": "https://indico.example/event/1/note/",

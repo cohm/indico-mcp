@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 import respx
+from _servers import free_port, serve
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
@@ -25,7 +26,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from _servers import free_port, serve
 from indico_mcp import server
 from indico_mcp.client import IndicoClient
 from indico_mcp.config import Config, InstanceConfig
