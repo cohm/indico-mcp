@@ -101,8 +101,12 @@ def normalize_contribution(
         "duration": raw.get("duration"),
         "location": raw.get("location"),
         "room": raw.get("roomFullname") or raw.get("room"),
-        "session_id": raw.get("session", {}).get("id") if isinstance(raw.get("session"), dict) else raw.get("session"),
-        "session_title": raw.get("session", {}).get("title") if isinstance(raw.get("session"), dict) else None,
+        "session_id": raw.get("session", {}).get("id")
+        if isinstance(raw.get("session"), dict)
+        else raw.get("session"),
+        "session_title": raw.get("session", {}).get("title")
+        if isinstance(raw.get("session"), dict)
+        else None,
         "track": raw.get("track"),
         "speakers": speakers or None,
         "authors": authors or None,
@@ -144,11 +148,15 @@ def normalize_session(
 
 def normalize_event_header(raw: dict) -> dict:
     """Minimal event context (id, title, start) used to annotate category-level contributions."""
-    return {k: v for k, v in {
-        "event_id": raw.get("id"),
-        "event_title": raw.get("title"),
-        "event_start": _date_str(raw.get("startDate")),
-    }.items() if v is not None}
+    return {
+        k: v
+        for k, v in {
+            "event_id": raw.get("id"),
+            "event_title": raw.get("title"),
+            "event_start": _date_str(raw.get("startDate")),
+        }.items()
+        if v is not None
+    }
 
 
 def normalize_attachment(raw: dict) -> dict:
@@ -185,8 +193,8 @@ def normalize_folder(raw: dict) -> dict:
         "attachments": attachments or None,
     }
     return {k: v for k, v in folder.items() if v is not None}
-  
-  
+
+
 def normalize_room(raw: dict) -> dict:
     """Flatten a room dict from /export/roomName/."""
     room: dict = {
@@ -226,10 +234,12 @@ class AttachmentContent(BaseModel):
 
     filename: str
     content_type: str = Field(description="MIME type, without parameters.")
-    size: int = Field(description=(
-        "File size in bytes. When content_included is false and Indico did not "
-        "declare the length, a lower bound."
-    ))
+    size: int = Field(
+        description=(
+            "File size in bytes. When content_included is false and Indico did not "
+            "declare the length, a lower bound."
+        )
+    )
     url: str = Field(description="The download_url the file was fetched from.")
     content_included: bool = Field(
         description="False when the file is over the inline limit and only its metadata is returned."

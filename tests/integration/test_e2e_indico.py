@@ -31,7 +31,9 @@ E2E_TOKEN = os.environ.get("INDICO_E2E_TOKEN")
 
 pytestmark = pytest.mark.slow
 
-needs_token = pytest.mark.skipif(not E2E_TOKEN, reason="set INDICO_E2E_TOKEN for the authenticated flow")
+needs_token = pytest.mark.skipif(
+    not E2E_TOKEN, reason="set INDICO_E2E_TOKEN for the authenticated flow"
+)
 
 
 @pytest.fixture
@@ -52,11 +54,20 @@ async def test_unknown_token_gets_401_from_indico_mcp(indico_mcp_url):
     async with httpx.AsyncClient() as http:
         resp = await http.post(
             f"{indico_mcp_url}/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                  "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                             "clientInfo": {"name": "e2e", "version": "0"}}},
-            headers={"Accept": "application/json, text/event-stream",
-                     "Authorization": "Bearer indp_this-token-does-not-exist"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "e2e", "version": "0"},
+                },
+            },
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Authorization": "Bearer indp_this-token-does-not-exist",
+            },
         )
     assert resp.status_code == 401
 

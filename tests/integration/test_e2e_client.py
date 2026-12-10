@@ -24,10 +24,14 @@ pytestmark = pytest.mark.slow
 
 async def test_real_indico_refusal_of_an_unknown_token_is_reported():
     client = IndicoClient(
-        InstanceConfig(name="e2e", base_url=E2E_URL, token="indp_this-token-does-not-exist")
+        InstanceConfig(
+            name="e2e", base_url=E2E_URL, token="indp_this-token-does-not-exist"
+        )
     )
     try:
-        with pytest.raises(IndicoError, match="Indico rejected the token: invalid_token") as exc:
+        with pytest.raises(
+            IndicoError, match="Indico rejected the token: invalid_token"
+        ) as exc:
             await client.export("categ/0", limit=0)
     finally:
         await client.aclose()

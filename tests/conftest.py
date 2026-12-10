@@ -42,7 +42,9 @@ def restore_server_mode():
 def pytest_addoption(parser):
     """Add command line options for test categories."""
     parser.addoption(
-        "--runslow", action="store_true", default=False,
+        "--runslow",
+        action="store_true",
+        default=False,
         help="run slow tests (those against a live Indico instance)",
     )
 

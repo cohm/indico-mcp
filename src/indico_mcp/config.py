@@ -66,9 +66,13 @@ class Config:
                         f"INDICO_INSTANCES lists '{name}' but {prefix}URL is not set"
                     )
                 token = os.getenv(f"{prefix}TOKEN")
-                room_locations = _parse_locations(os.getenv(f"{prefix}ROOM_LOCATIONS", ""))
+                room_locations = _parse_locations(
+                    os.getenv(f"{prefix}ROOM_LOCATIONS", "")
+                )
                 self._instances[name] = InstanceConfig(
-                    name=name, base_url=url.rstrip("/"), token=token,
+                    name=name,
+                    base_url=url.rstrip("/"),
+                    token=token,
                     room_locations=room_locations,
                 )
 
@@ -89,7 +93,9 @@ class Config:
             token = os.getenv("INDICO_TOKEN")
             room_locations = _parse_locations(os.getenv("INDICO_ROOM_LOCATIONS", ""))
             self._instances["default"] = InstanceConfig(
-                name="default", base_url=url.rstrip("/"), token=token,
+                name="default",
+                base_url=url.rstrip("/"),
+                token=token,
                 room_locations=room_locations,
             )
             self._default = "default"

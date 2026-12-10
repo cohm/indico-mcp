@@ -110,7 +110,10 @@ class IndicoTokenVerifier(TokenVerifier):
             async with httpx.AsyncClient(timeout=10.0) as http:
                 resp = await http.get(
                     self._user_url,
-                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/json",
+                    },
                 )
         except httpx.RequestError as exc:
             raise IndicoUnavailableError(
@@ -120,7 +123,11 @@ class IndicoTokenVerifier(TokenVerifier):
         if resp.status_code in (401, 403):
             # Never log the token itself; the status is enough to tell a
             # revoked token (401) from one lacking scope (403).
-            log.warning("Token refused: Indico answered HTTP %d at %s", resp.status_code, self._user_url)
+            log.warning(
+                "Token refused: Indico answered HTTP %d at %s",
+                resp.status_code,
+                self._user_url,
+            )
             return None
         if not resp.is_success:
             # Redirects are not followed, so the token never goes to another

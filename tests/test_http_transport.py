@@ -37,9 +37,14 @@ PDF_BYTES = b"%PDF-1.4 fake slides"
 REFUSED_EVENT = "13"
 
 INITIALIZE = {
-    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-    "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-               "clientInfo": {"name": "test", "version": "0"}},
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    },
 }
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -63,44 +68,83 @@ def fake_indico() -> Iterator[FakeIndico]:
         state.user_lookups += 1
         auth = request.headers.get("authorization", "")
         if auth == f"Bearer {GOOD}":
-            return JSONResponse({"id": 7, "email": "u@example.org", "first_name": "U",
-                                 "last_name": "Ser", "admin": False})
+            return JSONResponse(
+                {
+                    "id": 7,
+                    "email": "u@example.org",
+                    "first_name": "U",
+                    "last_name": "Ser",
+                    "admin": False,
+                }
+            )
         if auth == f"Bearer {DOWN}":
             return Response(status_code=503)
         if auth == f"Bearer {MAINTENANCE}":
             return Response("<html>maintenance</html>", media_type="text/html")
         if (m := re.fullmatch(r"Bearer tok(\d+)", auth)) is not None:
-            return JSONResponse({"id": int(m[1]), "email": f"u{m[1]}@example.org",
-                                 "first_name": "U", "last_name": m[1], "admin": False})
+            return JSONResponse(
+                {
+                    "id": int(m[1]),
+                    "email": f"u{m[1]}@example.org",
+                    "first_name": "U",
+                    "last_name": m[1],
+                    "admin": False,
+                }
+            )
         return JSONResponse({"error": "invalid_token"}, status_code=401)
 
     async def export_event(request: Request) -> Response:
         state.export_auth.append(request.headers.get("authorization"))
         if request.path_params["event_id"] == REFUSED_EVENT:
             # Indico refusing the caller's token, e.g. after it was revoked.
-            return JSONResponse({"error": "invalid_token", "error_description": "revoked"},
-                                status_code=400)
+            return JSONResponse(
+                {"error": "invalid_token", "error_description": "revoked"},
+                status_code=400,
+            )
         # Yield so that concurrent callers' requests interleave here.
         await asyncio.sleep(0.01)
-        state.export_seen.append((request.path_params["event_id"], request.headers.get("authorization")))
-        return JSONResponse({"count": 1, "results": [
-            {"id": request.path_params["event_id"], "title": "Weekly meeting",
-             "startDate": {"date": "2026-01-02", "time": "10:00:00", "tz": "UTC"},
-             "contributions": []},
-        ]})
+        state.export_seen.append(
+            (request.path_params["event_id"], request.headers.get("authorization"))
+        )
+        return JSONResponse(
+            {
+                "count": 1,
+                "results": [
+                    {
+                        "id": request.path_params["event_id"],
+                        "title": "Weekly meeting",
+                        "startDate": {
+                            "date": "2026-01-02",
+                            "time": "10:00:00",
+                            "tz": "UTC",
+                        },
+                        "contributions": [],
+                    },
+                ],
+            }
+        )
 
     async def attachment(request: Request) -> Response:
         state.download_auth.append(request.headers.get("authorization"))
         name = request.path_params["name"]
-        body = PDF_BYTES if name == "slides.pdf" else b"x" * (server.HTTP_MAX_ATTACHMENT_BYTES + 1)
-        return Response(body, media_type="application/pdf",
-                        headers={"content-disposition": f'inline; filename="{name}"'})
+        body = (
+            PDF_BYTES
+            if name == "slides.pdf"
+            else b"x" * (server.HTTP_MAX_ATTACHMENT_BYTES + 1)
+        )
+        return Response(
+            body,
+            media_type="application/pdf",
+            headers={"content-disposition": f'inline; filename="{name}"'},
+        )
 
-    app = Starlette(routes=[
-        Route("/api/user/", api_user),
-        Route("/export/event/{event_id}.json", export_event),
-        Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
-    ])
+    app = Starlette(
+        routes=[
+            Route("/api/user/", api_user),
+            Route("/export/event/{event_id}.json", export_event),
+            Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
+        ]
+    )
     with serve(app, port):
         yield state
 
@@ -150,7 +194,9 @@ async def test_indico_outage_is_503_not_401(indico_mcp_url, caplog):
         resp = await _post_initialize(indico_mcp_url, DOWN)
     assert resp.status_code == 503
     assert resp.json()["error"] == "temporarily_unavailable"
-    assert [(r.name, r.levelname) for r in caplog.records] == [("indico_mcp.auth", "WARNING")]
+    assert [(r.name, r.levelname) for r in caplog.records] == [
+        ("indico_mcp.auth", "WARNING")
+    ]
     assert "HTTP 503" in caplog.records[0].getMessage()
 
 
@@ -159,7 +205,9 @@ async def test_malformed_token_check_reply_is_503_not_500(indico_mcp_url, caplog
         resp = await _post_initialize(indico_mcp_url, MAINTENANCE)
     assert resp.status_code == 503
     assert resp.json()["error"] == "temporarily_unavailable"
-    assert [(r.name, r.levelname) for r in caplog.records] == [("indico_mcp.auth", "WARNING")]
+    assert [(r.name, r.levelname) for r in caplog.records] == [
+        ("indico_mcp.auth", "WARNING")
+    ]
 
 
 async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico):
@@ -182,7 +230,9 @@ async def test_refused_token_hint_points_to_relinking_not_indico_token(indico_mc
     assert "INDICO_TOKEN" not in message
 
 
-async def test_concurrent_callers_each_reach_indico_with_their_own_token(indico_mcp_url, fake_indico):
+async def test_concurrent_callers_each_reach_indico_with_their_own_token(
+    indico_mcp_url, fake_indico
+):
     # One server and one IndicoClient serve every caller. Each caller's
     # Indico request must carry that caller's token, even while other
     # callers' requests are in flight (AF guide X1).
@@ -192,7 +242,10 @@ async def test_concurrent_callers_each_reach_indico_with_their_own_token(indico_
 
     await asyncio.gather(*(one(i) for i in range(10)))
     assert len(fake_indico.export_seen) == 10
-    assert all(auth == f"Bearer tok{int(event_id) - 100}" for event_id, auth in fake_indico.export_seen)
+    assert all(
+        auth == f"Bearer tok{int(event_id) - 100}"
+        for event_id, auth in fake_indico.export_seen
+    )
 
 
 async def test_healthz_needs_no_token(indico_mcp_url):
@@ -208,9 +261,11 @@ async def test_no_verified_caller_never_falls_back_to_an_anonymous_request():
     # would silently return public-only data instead of failing; the token
     # provider must refuse rather than return None.
     route = respx.get("https://indico.example/export/event/1.json").mock(
-        return_value=httpx.Response(200, json={"results": []}))
-    client = IndicoClient(InstanceConfig("default", "https://indico.example", None),
-                          server._caller_token)
+        return_value=httpx.Response(200, json={"results": []})
+    )
+    client = IndicoClient(
+        InstanceConfig("default", "https://indico.example", None), server._caller_token
+    )
     try:
         with pytest.raises(RuntimeError, match="no verified caller"):
             await client.export("event/1")
@@ -220,6 +275,7 @@ async def test_no_verified_caller_never_falls_back_to_an_anonymous_request():
 
 
 # --- configuration -----------------------------------------------------------
+
 
 def test_http_mode_refuses_a_static_token(monkeypatch):
     # A token in the environment would be served to every caller.
@@ -260,6 +316,7 @@ def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys
 
 # --- tools that are unsafe on a shared server ------------------------------
 
+
 async def _tool_names(url: str) -> set[str]:
     async with Client(f"{url}/mcp", auth=GOOD) as c:
         return {t.name for t in await c.list_tools()}
@@ -274,13 +331,19 @@ async def test_http_mode_hides_tools_that_write_to_the_server_disk(indico_mcp_ur
     assert "get_attachment_content" in names
 
 
-async def test_get_attachment_content_returns_the_file_inline(indico_mcp_url, fake_indico):
+async def test_get_attachment_content_returns_the_file_inline(
+    indico_mcp_url, fake_indico
+):
     url = f"{fake_indico.url}/event/1/attachments/2/3/slides.pdf"
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert result.structured_content == {
-        "filename": "slides.pdf", "content_type": "application/pdf", "size": len(PDF_BYTES),
-        "url": url, "content_included": True, "next_step": None,
+        "filename": "slides.pdf",
+        "content_type": "application/pdf",
+        "size": len(PDF_BYTES),
+        "url": url,
+        "content_included": True,
+        "next_step": None,
     }
     [block] = [b for b in result.content if b.type == "resource"]
     assert block.resource.mime_type == "application/pdf"
@@ -293,7 +356,9 @@ async def test_get_attachment_content_declares_an_object_output_schema(indico_mc
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "get_attachment_content"]
     assert tool.output_schema["type"] == "object"
-    assert {"filename", "content_type", "size", "url"} <= set(tool.output_schema["properties"])
+    assert {"filename", "content_type", "size", "url"} <= set(
+        tool.output_schema["properties"]
+    )
 
 
 def test_inline_attachment_limit_is_at_most_2_mb():
@@ -302,20 +367,27 @@ def test_inline_attachment_limit_is_at_most_2_mb():
 
 
 async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and_url(
-        indico_mcp_url, fake_indico):
+    indico_mcp_url, fake_indico
+):
     url = f"{fake_indico.url}/event/1/attachments/2/4/huge.pdf"
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert not result.is_error
     meta = result.structured_content
     assert meta["content_included"] is False
-    assert (meta["filename"], meta["content_type"], meta["url"]) == ("huge.pdf", "application/pdf", url)
+    assert (meta["filename"], meta["content_type"], meta["url"]) == (
+        "huge.pdf",
+        "application/pdf",
+        url,
+    )
     assert meta["size"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
     assert url in meta["next_step"]
     assert [b.type for b in result.content] == ["text"]
 
 
-async def test_http_mode_never_reads_a_rooms_cache_file(monkeypatch, tmp_path, fake_indico):
+async def test_http_mode_never_reads_a_rooms_cache_file(
+    monkeypatch, tmp_path, fake_indico
+):
     # A catalogue left on disk would be shared by every caller.
     (tmp_path / "default_rooms.json").write_text(
         '{"updated": "2026-01-01", "locations": {"Cached Site": []}}'
@@ -343,7 +415,9 @@ async def _hidden_tools_named(url: str) -> set[str]:
         instructions = c.instructions or ""
     hidden = ALL_TOOLS - {t.name for t in listed}
     texts = [instructions] + [json.dumps(t.model_dump(mode="json")) for t in listed]
-    return {name for name in hidden for text in texts if re.search(rf"\b{name}\b", text)}
+    return {
+        name for name in hidden for text in texts if re.search(rf"\b{name}\b", text)
+    }
 
 
 async def test_http_mode_never_names_a_hidden_tool(indico_mcp_url):
@@ -356,7 +430,9 @@ async def test_http_read_only_mode_never_names_a_hidden_tool(indico_mcp_read_onl
     assert await _hidden_tools_named(indico_mcp_read_only_url) == set()
 
 
-async def test_list_room_locations_without_configuration_gives_a_next_step(indico_mcp_url):
+async def test_list_room_locations_without_configuration_gives_a_next_step(
+    indico_mcp_url,
+):
     # Over HTTP there is no rooms catalogue. With no configured locations the
     # tool must still answer, without pointing at a tool the caller cannot see.
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
@@ -366,9 +442,13 @@ async def test_list_room_locations_without_configuration_gives_a_next_step(indic
     assert "search_rooms" in result.data["next_step"]
 
 
-async def test_search_rooms_without_location_names_the_location_argument(indico_mcp_url):
+async def test_search_rooms_without_location_names_the_location_argument(
+    indico_mcp_url,
+):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
-        result = await c.call_tool("search_rooms", {"name_filter": "Xenon"}, raise_on_error=False)
+        result = await c.call_tool(
+            "search_rooms", {"name_filter": "Xenon"}, raise_on_error=False
+        )
     assert result.is_error
     text = result.content[0].text
     assert "location" in text
@@ -377,13 +457,22 @@ async def test_search_rooms_without_location_names_the_location_argument(indico_
 
 # --- identity is ambient (AF guide U6) ---------------------------------------
 
+
 async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
-        result = await c.call_tool("book_room", {
-            "room_id": 1, "from_dt": "2027-01-04T10:00", "to_dt": "2027-01-04T11:00",
-            "reason": "test", "booked_for": "someone-else", "dry_run": True,
-        }, raise_on_error=False)
+        result = await c.call_tool(
+            "book_room",
+            {
+                "room_id": 1,
+                "from_dt": "2027-01-04T10:00",
+                "to_dt": "2027-01-04T11:00",
+                "reason": "test",
+                "booked_for": "someone-else",
+                "dry_run": True,
+            },
+            raise_on_error=False,
+        )
     assert "booked_for" not in tool.input_schema["properties"]
     assert result.is_error
     assert "booked_for" in result.content[0].text
