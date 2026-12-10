@@ -37,6 +37,20 @@ class IndicoError(Exception):
         self.status_code = status_code
 
 
+class FileTooLargeError(IndicoError):
+    """Raised when a download exceeds the caller's size limit.
+
+    Carries the file's metadata so the caller can describe the file even
+    though it refuses the content.
+    """
+
+    def __init__(self, message: str, *, filename: str, content_type: str, size: int) -> None:
+        super().__init__(message)
+        self.filename = filename
+        self.content_type = content_type
+        self.size = size
+
+
 class IndicoClient:
     def __init__(
         self,
@@ -250,10 +264,6 @@ class IndicoClient:
             )
 
         content = resp.content
-        if len(content) > max_size:
-            raise IndicoError(
-                f"File exceeds size limit ({len(content)} > {max_size} bytes)."
-            )
 
         # Extract filename from Content-Disposition header or URL.
         # Use only the basename to prevent path-traversal via a crafted header.
@@ -277,6 +287,14 @@ class IndicoClient:
             filename = "download"
 
         content_type = resp.headers.get("content-type", "application/octet-stream")
+
+        if len(content) > max_size:
+            raise FileTooLargeError(
+                f"File exceeds size limit ({len(content)} > {max_size} bytes).",
+                filename=filename,
+                content_type=content_type,
+                size=len(content),
+            )
 
         return DownloadResult(
             content=content,

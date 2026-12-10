@@ -175,9 +175,10 @@ that call Indico's web endpoints (`search_categories`, `list_category_info`,
 Tools that would write to the server's own disk are swapped out in HTTP mode:
 
 - `download_attachment` is replaced by `get_attachment_content`, which returns
-  the file inside the MCP response (up to 10 MB) instead of saving it on the
-  server. Attachment downloads are Indico web endpoints, so the token needs
-  `read:everything`.
+  the file inside the MCP response (up to 2 MB) with its metadata, instead of
+  saving it on the server. For a larger file it returns only the metadata and
+  the URL, for the user to open in a browser. Attachment downloads are Indico
+  web endpoints, so the token needs `read:everything`.
 - `discover_rooms` is not offered, and the room tools never read a rooms cache
   file, because one catalogue would be shared by every caller. They use the
   configured `INDICO_ROOM_LOCATIONS` and live lookups instead.

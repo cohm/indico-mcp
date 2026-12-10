@@ -2,7 +2,7 @@ import httpx
 import pytest
 import respx
 
-from indico_mcp.client import IndicoClient, IndicoError
+from indico_mcp.client import FileTooLargeError, IndicoClient, IndicoError
 from indico_mcp.config import InstanceConfig
 
 BASE = "https://indico.example"
@@ -158,6 +158,16 @@ async def test_download_size_limit(client):
     respx.get(f"{BASE}/f").mock(return_value=httpx.Response(200, content=b"x" * 11))
     with pytest.raises(IndicoError, match="size limit"):
         await client.download(f"{BASE}/f", max_size=10)
+
+
+@respx.mock
+async def test_download_size_limit_error_carries_the_file_metadata(client):
+    # A caller that refuses the content can still tell the user what the file is.
+    respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(return_value=httpx.Response(
+        200, content=b"x" * 11, headers={"content-type": "application/pdf"}))
+    with pytest.raises(FileTooLargeError) as exc:
+        await client.download(f"{BASE}/event/1/attachments/2/3/talk.pdf", max_size=10)
+    assert (exc.value.filename, exc.value.content_type, exc.value.size) == ("talk.pdf", "application/pdf", 11)
 
 
 # --- per-request token ----------------------------------------------------

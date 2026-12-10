@@ -239,28 +239,44 @@ async def test_http_mode_hides_tools_that_write_to_the_server_disk(indico_mcp_ur
 
 
 async def test_get_attachment_content_returns_the_file_inline(indico_mcp_url, fake_indico):
+    url = f"{fake_indico.url}/event/1/attachments/2/3/slides.pdf"
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
-        result = await c.call_tool(
-            "get_attachment_content",
-            {"download_url": f"{fake_indico.url}/event/1/attachments/2/3/slides.pdf"},
-        )
-    [block] = result.content
-    assert block.type == "resource"
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert result.structured_content == {
+        "filename": "slides.pdf", "content_type": "application/pdf", "size": len(PDF_BYTES),
+        "url": url, "content_included": True, "next_step": None,
+    }
+    [block] = [b for b in result.content if b.type == "resource"]
     assert block.resource.mime_type == "application/pdf"
     assert base64.b64decode(block.resource.blob) == PDF_BYTES
     assert str(block.resource.uri).endswith("slides.pdf")
     assert fake_indico.download_auth == [f"Bearer {GOOD}"]
 
 
-async def test_get_attachment_content_refuses_files_over_the_inline_limit(indico_mcp_url, fake_indico):
+async def test_get_attachment_content_declares_an_object_output_schema(indico_mcp_url):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
-        result = await c.call_tool(
-            "get_attachment_content",
-            {"download_url": f"{fake_indico.url}/event/1/attachments/2/4/huge.pdf"},
-            raise_on_error=False,
-        )
-    assert result.is_error
-    assert "size limit" in result.content[0].text
+        [tool] = [t for t in await c.list_tools() if t.name == "get_attachment_content"]
+    assert tool.output_schema["type"] == "object"
+    assert {"filename", "content_type", "size", "url"} <= set(tool.output_schema["properties"])
+
+
+def test_inline_attachment_limit_is_at_most_2_mb():
+    # The content travels base64 in the model's context (AF guide B1).
+    assert server.HTTP_MAX_ATTACHMENT_BYTES <= 2 * 1024 * 1024
+
+
+async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and_url(
+        indico_mcp_url, fake_indico):
+    url = f"{fake_indico.url}/event/1/attachments/2/4/huge.pdf"
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert not result.is_error
+    meta = result.structured_content
+    assert meta["content_included"] is False
+    assert (meta["filename"], meta["content_type"], meta["url"]) == ("huge.pdf", "application/pdf", url)
+    assert meta["size"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
+    assert url in meta["next_step"]
+    assert [b.type for b in result.content] == ["text"]
 
 
 async def test_http_mode_never_reads_a_rooms_cache_file(monkeypatch, tmp_path, fake_indico):
@@ -289,3 +305,4 @@ async def test_reset_restores_the_stdio_tool_set(indico_mcp_url):
     assert "download_attachment" in names
     assert "discover_rooms" in names
     assert "get_attachment_content" not in names
+

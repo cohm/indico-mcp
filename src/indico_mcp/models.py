@@ -7,6 +7,8 @@ These helpers flatten it into clean dicts that are easy for agents to work with.
 
 from __future__ import annotations
 
+from pydantic import BaseModel, Field
+
 
 def _date_str(d: dict | str | None) -> str | None:
     """Convert Indico {date, time, tz} dict or plain string to ISO-ish string."""
@@ -213,6 +215,25 @@ def normalize_reservation(raw: dict) -> dict:
         "is_confirmed": raw.get("isConfirmed"),
     }
     return {k: v for k, v in reservation.items() if v is not None}
+
+
+class AttachmentContent(BaseModel):
+    """Structured result of get_attachment_content: the file's metadata.
+
+    The content itself, when included, travels as an embedded resource next
+    to this object.
+    """
+
+    filename: str
+    content_type: str = Field(description="MIME type, without parameters.")
+    size: int = Field(description="File size in bytes.")
+    url: str = Field(description="The download_url the file was fetched from.")
+    content_included: bool = Field(
+        description="False when the file is over the inline limit and only its metadata is returned."
+    )
+    next_step: str | None = Field(
+        default=None, description="What to do instead when the content is not included."
+    )
 
 
 def extract_results(response: dict) -> list[dict]:

@@ -51,16 +51,18 @@ from typing import Annotated, Any
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import ToolResult
 from fastmcp.utilities.types import File
-from mcp.types import EmbeddedResource
+from mcp.types import TextContent
 from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
-from .client import IndicoClient, IndicoError
+from .client import FileTooLargeError, IndicoClient, IndicoError
 from .config import Config
 from .models import (
+    AttachmentContent,
     extract_results,
     normalize_attachment,
     normalize_contribution,
@@ -93,9 +95,10 @@ HTTP_ONLY_TAG = "http-only"
 # Tools that change state in Indico; hidden by --read-only.
 WRITE_TAG = "write"
 
-# get_attachment_content returns the file in the MCP response (base64), so it
-# is capped well below download_attachment's 100 MB on-disk limit.
-HTTP_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# get_attachment_content returns the file in the MCP response (base64), where
+# it lands in the model's context, so it is capped far below
+# download_attachment's 100 MB on-disk limit (AF guide B1).
+HTTP_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 
 
 def _caller_token() -> str:
@@ -907,17 +910,19 @@ async def download_attachment(
     }
 
 
-@app.tool(tags={HTTP_ONLY_TAG})
+@app.tool(tags={HTTP_ONLY_TAG}, output_schema=AttachmentContent.model_json_schema())
 async def get_attachment_content(
     download_url: Annotated[str, Field(description="The download_url from list_event_attachments output.")],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> EmbeddedResource:
+) -> ToolResult:
     """
     Fetch a file attachment from Indico and return its content directly.
 
     Use list_event_attachments first to get the download_url for the file you want.
-    The file is returned as an embedded resource with its MIME type; nothing is
-    written to disk. Maximum file size: 10 MB.
+    The file is returned as an embedded resource with its MIME type, alongside its
+    metadata (filename, content_type, size, url); nothing is written to disk.
+    Files over 2 MB are not returned inline: the result then carries only the
+    metadata, content_included=false, and a next_step with the URL for the user.
 
     IMPORTANT — data sensitivity: the returned content is read by the LLM. If
     list_event_attachments showed `is_protected: true` for this attachment, or if
@@ -927,10 +932,39 @@ async def get_attachment_content(
     client = _client(instance)
     try:
         result = await client.download(download_url, max_size=HTTP_MAX_ATTACHMENT_BYTES)
+    except FileTooLargeError as e:
+        meta = AttachmentContent(
+            filename=e.filename,
+            content_type=_mime_type(e.content_type),
+            size=e.size,
+            url=download_url,
+            content_included=False,
+            next_step=(
+                f"The file is {e.size} bytes, over the {HTTP_MAX_ATTACHMENT_BYTES}-byte "
+                "inline limit, so its content is not included. Give the user this URL "
+                f"to open in a browser signed in to Indico: {download_url}"
+            ),
+        )
+        return ToolResult(content=[TextContent(type="text", text=meta.model_dump_json())],
+                          structured_content=meta.model_dump(mode="json"))
     except IndicoError as e:
         raise ValueError(str(e)) from e
-    mime_type = result.content_type.split(";")[0].strip() or "application/octet-stream"
-    return File(data=result.content, name=result.filename).to_resource_content(mime_type=mime_type)
+    mime_type = _mime_type(result.content_type)
+    meta = AttachmentContent(
+        filename=result.filename,
+        content_type=mime_type,
+        size=result.size,
+        url=download_url,
+        content_included=True,
+    )
+    resource = File(data=result.content, name=result.filename).to_resource_content(mime_type=mime_type)
+    return ToolResult(content=[TextContent(type="text", text=meta.model_dump_json()), resource],
+                      structured_content=meta.model_dump(mode="json"))
+
+
+def _mime_type(content_type: str) -> str:
+    """A Content-Type header without its parameters (e.g. charset)."""
+    return content_type.split(";")[0].strip() or "application/octet-stream"
 
 
 # Offered only once configure_http_mode() runs.
