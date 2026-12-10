@@ -203,3 +203,20 @@ async def test_token_provider_applies_to_post_form():
     await c.post_form("roomBooking/bookRoom.json", a=1)
     await c.aclose()
     assert route.calls.last.request.headers["Authorization"] == "Bearer dave"
+
+
+@respx.mock
+async def test_cookies_set_for_one_caller_are_not_sent_for_the_next():
+    # One client serves every caller in HTTP mode. A session cookie Indico
+    # sets on alice's request must not ride along on bob's.
+    tokens = iter(["alice", "bob"])
+    c = IndicoClient(InstanceConfig(name="default", base_url=BASE, token=None),
+                     token_provider=lambda: next(tokens))
+    route = respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(200, json={},
+                                    headers={"set-cookie": "indico_session=alice-session; Path=/"})
+    )
+    await c.export("event/1")
+    await c.export("event/1")
+    await c.aclose()
+    assert "cookie" not in route.calls[1].request.headers

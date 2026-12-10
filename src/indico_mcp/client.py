@@ -9,6 +9,7 @@ Authentication: Authorization: Bearer <token>
   - Create tokens at: <indico-url>/user/tokens/
 """
 
+import http.cookiejar
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,8 +52,16 @@ class IndicoClient:
         self._base_url = instance.base_url
         self._base_host = urlparse(instance.base_url).netloc
         self._token_provider = token_provider or (lambda: instance.token)
+        # The client is shared by every caller in HTTP mode, and so would be
+        # its cookie jar: a session cookie Indico set on one caller's request
+        # would be sent with the next caller's. Every request authenticates
+        # with a bearer token, so no cookie is ever needed; refuse them all.
+        no_cookies = http.cookiejar.CookieJar(
+            policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[])
+        )
         self._http = httpx.AsyncClient(
             headers={"Accept": "application/json"},
+            cookies=no_cookies,
             follow_redirects=True,
             timeout=30.0,
         )
