@@ -55,16 +55,16 @@ class Config:
             names = [n.strip() for n in instances_env.split(",") if n.strip()]
             for name in names:
                 if not _SAFE_NAME_RE.match(name):
-                    raise ValueError(
+                    msg = (
                         f"Instance name '{name}' is invalid. "
                         "Names must contain only letters, digits, hyphens, and underscores."
                     )
+                    raise ValueError(msg)
                 prefix = f"INDICO_{name.upper()}_"
                 url = os.getenv(f"{prefix}URL")
                 if not url:
-                    raise ValueError(
-                        f"INDICO_INSTANCES lists '{name}' but {prefix}URL is not set"
-                    )
+                    msg = f"INDICO_INSTANCES lists '{name}' but {prefix}URL is not set"
+                    raise ValueError(msg)
                 token = os.getenv(f"{prefix}TOKEN")
                 room_locations = _parse_locations(
                     os.getenv(f"{prefix}ROOM_LOCATIONS", "")
@@ -78,18 +78,18 @@ class Config:
 
             default = os.getenv("INDICO_DEFAULT", names[0])
             if default not in self._instances:
-                raise ValueError(
-                    f"INDICO_DEFAULT='{default}' is not in INDICO_INSTANCES={instances_env}"
-                )
+                msg = f"INDICO_DEFAULT='{default}' is not in INDICO_INSTANCES={instances_env}"
+                raise ValueError(msg)
             self._default = default
         else:
             # Single-instance shorthand
             url = os.getenv("INDICO_BASE_URL")
             if not url:
-                raise ValueError(
+                msg = (
                     "Set INDICO_BASE_URL (and optionally INDICO_TOKEN) or use "
                     "INDICO_INSTANCES for multi-instance configuration."
                 )
+                raise ValueError(msg)
             token = os.getenv("INDICO_TOKEN")
             room_locations = _parse_locations(os.getenv("INDICO_ROOM_LOCATIONS", ""))
             self._instances["default"] = InstanceConfig(
@@ -104,10 +104,11 @@ class Config:
         key = name or self._default
         if key not in self._instances:
             available = ", ".join(self._instances)
-            raise ValueError(
+            msg = (
                 f"Unknown instance '{key}'. Available: {available}. "
                 f"Use one of these names or omit instance to use default '{self._default}'."
             )
+            raise ValueError(msg)
         return self._instances[key]
 
     @property

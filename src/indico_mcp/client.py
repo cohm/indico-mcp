@@ -176,29 +176,28 @@ class IndicoClient:
                     if token_types
                     else "."
                 )
-            raise IndicoError(
-                f"Indico rejected the token: {detail}.{scope_hint} {hint}", status
-            )
+            msg = f"Indico rejected the token: {detail}.{scope_hint} {hint}"
+            raise IndicoError(msg, status)
 
         no_token = f"No token is configured for this instance, so only public content is accessible. {hint}"
 
         if status == 401:
             if not has_token:
-                raise IndicoError(
-                    f"Indico requires a token for {context} (HTTP 401). {no_token}", 401
-                )
-            raise IndicoError(
-                f"Indico rejected the token for {context} (HTTP 401). {hint}", 401
-            )
+                msg = f"Indico requires a token for {context} (HTTP 401). {no_token}"
+                raise IndicoError(msg, 401)
+            msg = f"Indico rejected the token for {context} (HTTP 401). {hint}"
+            raise IndicoError(msg, 401)
         if status == 403:
             if not has_token:
-                raise IndicoError(
-                    f"Indico denied access to {context} (HTTP 403). {no_token}", 403
-                )
+                msg = f"Indico denied access to {context} (HTTP 403). {no_token}"
+                raise IndicoError(msg, 403)
             scope_note = f", or the token may lack the '{scope}' scope" if scope else ""
-            raise IndicoError(
+            msg = (
                 f"Indico denied access to {context} (HTTP 403): the token's owner may "
-                f"lack permission{scope_note}.",
+                f"lack permission{scope_note}."
+            )
+            raise IndicoError(
+                msg,
                 403,
             )
         if status in (404, 405):
@@ -207,21 +206,26 @@ class IndicoClient:
                 if str(resp.request.url).startswith(f"{self._base_url}/api/")
                 else ""
             )
-            raise IndicoError(
-                f"Indico has no {context} (HTTP {status}).{rest_note}", status
-            )
+            msg = f"Indico has no {context} (HTTP {status}).{rest_note}"
+            raise IndicoError(msg, status)
         if not resp.is_success:
             message = _json_body(resp).get("message")
-            raise IndicoError(
+            msg = (
                 f"Indico returned HTTP {status} for {context}"
-                f"{': ' + str(message) if message else ''}.",
+                f"{': ' + str(message) if message else ''}."
+            )
+            raise IndicoError(
+                msg,
                 status,
             )
         if expect_json and "text/html" in resp.headers.get("content-type", ""):
             if not has_token:
-                raise IndicoError(
+                msg = (
                     f"Indico returned an HTML page instead of JSON for {context}, "
-                    f"probably a login page. {no_token}",
+                    f"probably a login page. {no_token}"
+                )
+                raise IndicoError(
+                    msg,
                     status,
                 )
             scope_note = ""
@@ -230,8 +234,9 @@ class IndicoClient:
                 scope_note = f" The token may lack the '{scope}' scope" + (
                     f" ({token_types} tokens)." if token_types else "."
                 )
+            msg = f"Indico returned HTML instead of JSON for {context}.{scope_note}"
             raise IndicoError(
-                f"Indico returned HTML instead of JSON for {context}.{scope_note}",
+                msg,
                 status,
             )
 
@@ -248,9 +253,8 @@ class IndicoClient:
         try:
             resp = await self._http.get(url, params=clean_params, headers=auth_headers)
         except httpx.RequestError as exc:
-            raise IndicoError(
-                f"Network error reaching {self._base_url}: {exc}"
-            ) from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(
             resp, f"export resource '{resource}'", scope="read:legacy_api"
@@ -268,9 +272,8 @@ class IndicoClient:
                 url, params=clean_params, headers=self._auth_headers()
             )
         except httpx.RequestError as exc:
-            raise IndicoError(
-                f"Network error reaching {self._base_url}: {exc}"
-            ) from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(resp, f"API endpoint '{path}'", expect_json=False)
         return resp.json()
@@ -289,9 +292,8 @@ class IndicoClient:
                 url, data=clean_data, headers=self._auth_headers()
             )
         except httpx.RequestError as exc:
-            raise IndicoError(
-                f"Network error reaching {self._base_url}: {exc}"
-            ) from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(
             resp, f"API endpoint '{path}'", scope="write:legacy_api", expect_json=False
@@ -312,9 +314,8 @@ class IndicoClient:
                 url, params=clean_params, headers=self._auth_headers()
             )
         except httpx.RequestError as exc:
-            raise IndicoError(
-                f"Network error reaching {self._base_url}: {exc}"
-            ) from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
         self._raise_for_indico_error(resp, f"endpoint '{path}'")
         return resp.json()
@@ -339,15 +340,15 @@ class IndicoClient:
         # and avoid sending the auth token to unintended hosts.
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
-            raise IndicoError(
-                f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
-            )
+            msg = f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
+            raise IndicoError(msg)
         if parsed.netloc != self._base_host:
-            raise IndicoError(
+            msg = (
                 f"Download URL host '{parsed.netloc}' does not match the configured "
                 f"Indico instance '{self._base_host}'. Downloads are restricted to "
                 "the configured Indico host."
             )
+            raise IndicoError(msg)
 
         # Stream the body so the size limit caps what is read into memory, not
         # only what is returned: a refused file is never held whole.
@@ -360,10 +361,11 @@ class IndicoClient:
                 # (RFC behaviour), but we refuse the result anyway to avoid surprises.
                 final_host = urlparse(str(resp.url)).netloc
                 if final_host and final_host != self._base_host:
-                    raise IndicoError(
+                    msg = (
                         f"Download redirected to an unexpected host '{final_host}'. "
                         "Refusing to process content from an untrusted host."
                     )
+                    raise IndicoError(msg)
 
                 if not resp.is_success:
                     # The error helper inspects the body for Indico's OAuth
@@ -412,10 +414,12 @@ class IndicoClient:
                 async for chunk in resp.aiter_bytes():
                     buf += chunk
                     if len(buf) > max_size:
-                        raise too_large(f"at least {len(buf)}", len(buf))
+                        msg = f"at least {len(buf)}"
+                        raise too_large(msg, len(buf))
                 content = bytes(buf)
         except httpx.RequestError as exc:
-            raise IndicoError(f"Network error downloading file: {exc}") from exc
+            msg = f"Network error downloading file: {exc}"
+            raise IndicoError(msg) from exc
 
         return DownloadResult(
             content=content,

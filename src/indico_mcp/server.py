@@ -129,9 +129,8 @@ def _caller_token() -> str:
     """
     access = get_access_token()
     if access is None:
-        raise RuntimeError(
-            "no verified caller for this request; refusing to call Indico anonymously"
-        )
+        msg = "no verified caller for this request; refusing to call Indico anonymously"
+        raise RuntimeError(msg)
     return access.token
 
 
@@ -357,19 +356,22 @@ def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None
     """
     global _bearer_auth
     if _bearer_auth:
-        raise RuntimeError("HTTP mode is already configured")
+        msg = "HTTP mode is already configured"
+        raise RuntimeError(msg)
     if len(config.instance_names) != 1:
-        raise ValueError(
+        msg = (
             "HTTP mode serves exactly one Indico instance; "
             f"configured: {', '.join(config.instance_names)}. "
             "Run one server per instance."
         )
+        raise ValueError(msg)
     instance = config.get()
     if instance.token:
-        raise ValueError(
+        msg = (
             "HTTP mode authenticates each caller with their own token; "
             "unset INDICO_TOKEN (or INDICO_<NAME>_TOKEN) so no shared token is served."
         )
+        raise ValueError(msg)
     app.auth = IndicoTokenVerifier(
         instance.base_url, cache_ttl_seconds=cache_ttl_seconds
     )
@@ -435,9 +437,8 @@ def _load_rooms_cache(instance_name: str) -> dict | None:
 
 def _client(instance: str | None) -> IndicoClient:
     if _config is None:
-        raise RuntimeError(
-            "Indico MCP server is not initialised — lifespan did not run"
-        )
+        msg = "Indico MCP server is not initialised — lifespan did not run"
+        raise RuntimeError(msg)
     cfg = _config.get(instance)
     return _clients[cfg.name]
 
@@ -503,9 +504,8 @@ async def list_instances() -> dict:
     Use this first if you are unsure which `instance` values are valid.
     """
     if _config is None:
-        raise RuntimeError(
-            "Indico MCP server is not initialised — lifespan did not run"
-        )
+        msg = "Indico MCP server is not initialised — lifespan did not run"
+        raise RuntimeError(msg)
     return {
         "default": _config.default_name,
         "instances": _config.instance_names,
@@ -729,12 +729,13 @@ async def get_category_contributions(
             contributions.append(contrib)
 
     if not contributions and total_count > 0:
-        raise ValueError(
+        msg = (
             f"Category {category_id} has {total_count} events but no contributions were "
             "returned. The token most likely lacks the 'Classic API' (legacy_api) scope "
             "required for detail=contributions. Enable it under My Profile → Personal "
             "Tokens on the Indico instance."
         )
+        raise ValueError(msg)
 
     return contributions
 
@@ -818,7 +819,8 @@ async def get_event_details(
 
     results = extract_results(data)
     if not results:
-        raise ValueError(f"Event {event_id} not found or not accessible.")
+        msg = f"Event {event_id} not found or not accessible."
+        raise ValueError(msg)
 
     return normalize_event(
         results[0],
@@ -872,7 +874,8 @@ async def get_event_contributions(
 
     results = extract_results(data)
     if not results:
-        raise ValueError(f"Event {event_id} not found or not accessible.")
+        msg = f"Event {event_id} not found or not accessible."
+        raise ValueError(msg)
 
     raw_contribs = results[0].get("contributions", [])
     start = max(offset, 0)
@@ -933,7 +936,8 @@ async def get_event_sessions(
 
     results = extract_results(data)
     if not results:
-        raise ValueError(f"Event {event_id} not found or not accessible.")
+        msg = f"Event {event_id} not found or not accessible."
+        raise ValueError(msg)
 
     raw_sessions = results[0].get("sessions", [])
     return [
@@ -1052,14 +1056,14 @@ async def list_category_info(
         # The route exists on Indico 3.x, so a 404 means the category does not, and a
         # 403 is a refusal; the export fallback would report either as an empty category.
         if e.status_code == 404:
-            raise ValueError(
-                f"Category {category_id} not found; use search_categories to find the ID."
-            ) from e
+            msg = f"Category {category_id} not found; use search_categories to find the ID."
+            raise ValueError(msg) from e
         if e.status_code == 403:
-            raise ValueError(
+            msg = (
                 f"Category {category_id} is protected or the token lacks access "
                 "(category info needs a token with the read:everything scope)."
-            ) from e
+            )
+            raise ValueError(msg) from e
         if e.status_code != 405:
             raise ValueError(str(e)) from e
         # 405: category info endpoint not available on this instance, fall through to export
@@ -1118,7 +1122,8 @@ async def list_event_attachments(
 
     results = extract_results(data)
     if not results:
-        raise ValueError(f"Event {event_id} not found or not accessible.")
+        msg = f"Event {event_id} not found or not accessible."
+        raise ValueError(msg)
 
     event = results[0]
     attachments: list[dict] = []
@@ -1367,10 +1372,11 @@ async def list_room_locations(
                 "Indico's room booking pages if you do not know it."
             ),
         }
-    raise ValueError(
+    msg = (
         "No rooms cache found and no INDICO_*_ROOM_LOCATIONS configured. "
         "Run discover_rooms to build a catalogue, or set room locations in the env config."
     )
+    raise ValueError(msg)
 
 
 @app.tool(tags={LOCAL_FILES_TAG})
@@ -1401,11 +1407,12 @@ async def discover_rooms(
 
     scan_locations = locations or (cfg.room_locations if cfg else [])
     if not scan_locations:
-        raise ValueError(
+        msg = (
             "No locations to scan. Provide a list of location names, or set "
             "INDICO_*_ROOM_LOCATIONS in the env config. Ask the user for the exact "
             "site names shown in the Indico room booking interface if unknown."
         )
+        raise ValueError(msg)
 
     today = date_.today()
     from_dt = (today - timedelta(days=730)).isoformat() + "T00:00"
@@ -1516,15 +1523,17 @@ async def search_rooms(
     # Slow path: live API scan (requires location)
     if not location:
         if not _local_files_enabled():
-            raise ValueError(
+            msg = (
                 "Pass `location`, the site name in Indico's room booking "
                 "(e.g. search_rooms(location='AlbaNova')); list_room_locations shows "
                 "any configured for this server."
             )
-        raise ValueError(
+            raise ValueError(msg)
+        msg = (
             "No rooms cache found. Either run discover_rooms first, or provide "
             "a location name to search live (e.g. search_rooms(location='AlbaNova'))."
         )
+        raise ValueError(msg)
 
     client = _client(instance)
 
@@ -1632,14 +1641,14 @@ async def find_available_rooms(
         datetime_.strptime(from_time, "%H:%M")
         datetime_.strptime(to_time, "%H:%M")
     except ValueError as exc:
-        raise ValueError(
+        msg = (
             f"Invalid date or time format: {exc}. "
             "Expected date=YYYY-MM-DD, from_time/to_time=HH:MM."
-        ) from exc
-    if from_time >= to_time:
-        raise ValueError(
-            f"from_time ({from_time}) must be earlier than to_time ({to_time})."
         )
+        raise ValueError(msg) from exc
+    if from_time >= to_time:
+        msg = f"from_time ({from_time}) must be earlier than to_time ({to_time})."
+        raise ValueError(msg)
 
     from_dt = f"{date}T{from_time}"
     to_dt = f"{date}T{to_time}"
@@ -1661,10 +1670,11 @@ async def find_available_rooms(
             ),
         )
     except IndicoError as e:
-        raise ValueError(
+        msg = (
             f"Could not fetch reservations for '{location}': {e}. "
             "Check the location name and that the token has the 'Classic API' scope."
-        ) from e
+        )
+        raise ValueError(msg) from e
 
     # Build room catalogue from broad history
     all_rooms: dict[int, dict] = {}
@@ -1812,18 +1822,17 @@ async def book_room(
         start = datetime_.fromisoformat(from_dt)
         end = datetime_.fromisoformat(to_dt)
     except ValueError as exc:
-        raise ValueError(
-            f"Invalid datetime format: {exc}. Expected YYYY-MM-DDTHH:MM."
-        ) from exc
+        msg = f"Invalid datetime format: {exc}. Expected YYYY-MM-DDTHH:MM."
+        raise ValueError(msg) from exc
     if start >= end:
-        raise ValueError(
-            f"Booking start ({from_dt}) must be before booking end ({to_dt})."
-        )
+        msg = f"Booking start ({from_dt}) must be before booking end ({to_dt})."
+        raise ValueError(msg)
     if start.date() != end.date():
-        raise ValueError(
+        msg = (
             f"Start ({from_dt}) and end ({to_dt}) must be on the same day. "
             "Multi-day bookings must be created via the Indico web interface."
         )
+        raise ValueError(msg)
 
     # Build the API payload first; booking_params derives from it for dry_run output.
     api_params: dict[str, Any] = {

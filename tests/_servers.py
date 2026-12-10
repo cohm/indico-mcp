@@ -27,7 +27,8 @@ def serve(app, port: int) -> Iterator[None]:
     deadline = time.monotonic() + 10
     while not srv.started:
         if time.monotonic() > deadline:
-            raise RuntimeError("uvicorn did not start")
+            msg = "uvicorn did not start"
+            raise RuntimeError(msg)
         time.sleep(0.02)
     try:
         yield

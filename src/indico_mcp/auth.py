@@ -116,9 +116,8 @@ class IndicoTokenVerifier(TokenVerifier):
                     },
                 )
         except httpx.RequestError as exc:
-            raise IndicoUnavailableError(
-                f"Network error verifying token at {self._user_url}: {exc}"
-            ) from exc
+            msg = f"Network error verifying token at {self._user_url}: {exc}"
+            raise IndicoUnavailableError(msg) from exc
 
         if resp.status_code in (401, 403):
             # Never log the token itself; the status is enough to tell a
@@ -134,8 +133,9 @@ class IndicoTokenVerifier(TokenVerifier):
             # host; name the target so a wrong base URL shows in the log.
             location = resp.headers.get("location")
             redirect = f" (redirect to {location})" if location else ""
+            msg = f"Indico returned HTTP {resp.status_code} verifying a token{redirect}"
             raise IndicoUnavailableError(
-                f"Indico returned HTTP {resp.status_code} verifying a token{redirect}",
+                msg,
                 resp.status_code,
             )
 
@@ -144,16 +144,14 @@ class IndicoTokenVerifier(TokenVerifier):
         except ValueError as exc:
             # A 200 that is not JSON (an HTML maintenance or login page) says
             # nothing about the token, so it is an outage, not a refusal.
-            raise IndicoUnavailableError(
-                f"Indico returned a non-JSON reply verifying a token at {self._user_url}"
-            ) from exc
+            msg = f"Indico returned a non-JSON reply verifying a token at {self._user_url}"
+            raise IndicoUnavailableError(msg) from exc
         if user is None:
             log.warning("Token refused: Indico returned no user at %s", self._user_url)
             return None
         if not isinstance(user, dict) or user.get("id") is None:
-            raise IndicoUnavailableError(
-                f"Indico returned an unexpected reply verifying a token at {self._user_url}"
-            )
+            msg = f"Indico returned an unexpected reply verifying a token at {self._user_url}"
+            raise IndicoUnavailableError(msg)
 
         access = AccessToken(
             token=token,
