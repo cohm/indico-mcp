@@ -1,3 +1,5 @@
+import inspect
+
 import httpx
 import pytest
 import respx
@@ -268,3 +270,196 @@ async def test_cookies_set_for_one_caller_are_not_sent_for_the_next():
     await c.export("event/1")
     await c.aclose()
     assert "cookie" not in route.calls[1].request.headers
+
+
+# --- OAuth errors from the export API ----------------------------------------
+
+def _oauth_error_page(error: str, description: str) -> httpx.Response:
+    # Indico's export API answers a token it refuses with HTTP 400 and its
+    # generic HTML error page, not 401 with JSON.
+    html = f"<html><body><p>OAuth error: {error}: {description}</p></body></html>"
+    return httpx.Response(400, text=html, headers={"content-type": "text/html; charset=utf-8"})
+
+
+@respx.mock
+async def test_export_reports_an_invalid_token(client):
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=_oauth_error_page(
+        "invalid_token",
+        "The access token provided is expired, revoked, malformed, or invalid for other reasons.",
+    ))
+    with pytest.raises(IndicoError, match="invalid_token") as exc:
+        await client.export("event/1")
+    assert exc.value.status_code == 400
+    assert "HTML instead of JSON" not in str(exc.value)
+
+
+@respx.mock
+async def test_export_names_the_missing_scope(client):
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=_oauth_error_page(
+        "insufficient_scope",
+        "The request requires higher privileges than provided by the access token.",
+    ))
+    with pytest.raises(IndicoError, match="read:legacy_api"):
+        await client.export("event/1")
+
+
+def _oauth_error_json(error: str, description: str, key: str = "error_description") -> httpx.Response:
+    # Other Indico versions answer with a JSON body instead of the HTML page.
+    return httpx.Response(400, json={"error": error, key: description})
+
+
+# Every request path, so each one is checked to go through the same error handling.
+REQUEST_PATHS = [
+    pytest.param("GET", f"{BASE}/export/event/1.json", lambda c: c.export("event/1"), id="export"),
+    pytest.param("GET", f"{BASE}/api/search/", lambda c: c.api("search/"), id="api"),
+    pytest.param("GET", f"{BASE}/category/search", lambda c: c.get("category/search"), id="get"),
+    pytest.param("GET", f"{BASE}/f", lambda c: c.download(f"{BASE}/f"), id="download"),
+    pytest.param("POST", f"{BASE}/api/roomBooking/bookRoom.json",
+                 lambda c: c.post_form("roomBooking/bookRoom.json"), id="post_form"),
+]
+
+
+@respx.mock
+@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+async def test_every_path_reports_an_oauth_error_page(client, method, url, call):
+    respx.route(method=method, url=url).mock(return_value=_oauth_error_page(
+        "invalid_token", "The access token provided is expired, revoked, malformed, or invalid.",
+    ))
+    with pytest.raises(IndicoError, match="Indico rejected the token: invalid_token") as exc:
+        await call(client)
+    assert exc.value.status_code == 400
+
+
+@respx.mock
+@pytest.mark.parametrize("key", ["error_description", "message"])
+async def test_json_insufficient_scope_names_the_classic_api_token_type(client, key):
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=_oauth_error_json(
+        "insufficient_scope", "The request requires higher privileges", key=key,
+    ))
+    with pytest.raises(IndicoError) as exc:
+        await client.export("event/1")
+    message = str(exc.value)
+    assert exc.value.status_code == 400
+    assert "insufficient_scope: The request requires higher privileges" in message
+    assert "read:legacy_api" in message
+    assert "Classic API" in message
+
+
+@respx.mock
+@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+async def test_every_path_reports_a_json_invalid_token(client, method, url, call):
+    respx.route(method=method, url=url).mock(return_value=_oauth_error_json(
+        "invalid_token", "The access token provided is expired",
+    ))
+    with pytest.raises(IndicoError, match="Indico rejected the token: invalid_token: The access token"):
+        await call(client)
+
+
+@respx.mock
+async def test_post_form_insufficient_scope_names_the_write_scope(client):
+    respx.post(f"{BASE}/api/roomBooking/bookRoom.json").mock(
+        return_value=_oauth_error_json("insufficient_scope", "higher privileges")
+    )
+    with pytest.raises(IndicoError, match="write:legacy_api"):
+        await client.post_form("roomBooking/bookRoom.json")
+
+
+@respx.mock
+async def test_json_error_message_without_oauth_code_is_surfaced(client):
+    respx.get(f"{BASE}/api/search/").mock(
+        return_value=httpx.Response(422, json={"message": "Invalid query"})
+    )
+    with pytest.raises(IndicoError, match="HTTP 422.*Invalid query") as exc:
+        await client.api("search/")
+    assert exc.value.status_code == 422
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [404, 405])
+async def test_api_endpoint_absent_says_rest_may_be_disabled(client, status):
+    # indico.cern.ch answers 405 with an HTML page on /api/search/.
+    respx.get(f"{BASE}/api/search/").mock(return_value=httpx.Response(
+        status, text="<html>Method Not Allowed</html>", headers={"content-type": "text/html"},
+    ))
+    with pytest.raises(IndicoError) as exc:
+        await client.api("search/", q="x")
+    message = str(exc.value)
+    assert exc.value.status_code == status
+    assert "search/" in message
+    assert "REST API" in message
+    assert "token" not in message.lower()
+
+
+@respx.mock
+@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+async def test_every_path_says_when_no_token_is_configured(anon_client, method, url, call):
+    respx.route(method=method, url=url).mock(return_value=httpx.Response(401))
+    with pytest.raises(IndicoError, match="No token is configured") as exc:
+        await call(anon_client)
+    assert exc.value.status_code == 401
+
+
+@respx.mock
+async def test_a_refused_token_is_not_reported_as_missing(client):
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    with pytest.raises(IndicoError, match="Indico rejected the token") as exc:
+        await client.export("event/1")
+    assert "No token is configured" not in str(exc.value)
+
+
+@respx.mock
+async def test_default_hints_do_not_assume_a_configuration_mode(anon_client):
+    # The same client serves stdio (INDICO_TOKEN) and HTTP mode (a per-caller
+    # token), so the default hint must not name either mechanism.
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    with pytest.raises(IndicoError) as exc:
+        await anon_client.export("event/1")
+    assert "INDICO_TOKEN" not in str(exc.value)
+    assert f"{BASE}/user/tokens/" in str(exc.value)
+
+
+@respx.mock
+async def test_credential_hint_replaces_the_default():
+    c = IndicoClient(InstanceConfig(name="default", base_url=BASE, token="secret"),
+                     credential_hint="Re-link your Indico account.")
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=_oauth_error_json(
+        "invalid_token", "expired",
+    ))
+    try:
+        with pytest.raises(IndicoError, match="expired. Re-link your Indico account.$"):
+            await c.export("event/1")
+    finally:
+        await c.aclose()
+
+
+def test_credential_hint_is_keyword_only():
+    # A positional second argument (e.g. a token provider) must not silently
+    # become the hint text.
+    params = inspect.signature(IndicoClient).parameters
+    assert params["credential_hint"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+@respx.mock
+async def test_a_token_sent_per_request_is_not_reported_as_missing(anon_client):
+    # The client has no default Authorization header here; the token is added
+    # to each request, as a per-caller token provider does.
+    async def add_token(request: httpx.Request) -> None:
+        request.headers["Authorization"] = "Bearer per-request"
+
+    anon_client._http.event_hooks["request"].append(add_token)
+    route = respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    with pytest.raises(IndicoError, match="Indico rejected the token") as exc:
+        await anon_client.export("event/1")
+    assert route.calls.last.request.headers["Authorization"] == "Bearer per-request"
+    assert "No token is configured" not in str(exc.value)
+
+
+@pytest.mark.parametrize("resp", [
+    httpx.Response(400, json={"error": "insufficient_scope", "error_description": "more"}),
+    httpx.Response(200, text="<html></html>", headers={"content-type": "text/html"}),
+], ids=["insufficient_scope", "html"])
+async def test_an_unknown_scope_is_named_verbatim(client, resp):
+    resp.request = httpx.Request("GET", f"{BASE}/export/event/1.json",
+                                 headers={"Authorization": "Bearer secret"})
+    with pytest.raises(IndicoError, match="'read:everything' scope"):
+        client._raise_for_indico_error(resp, "event 1", scope="read:everything")
