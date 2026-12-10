@@ -194,11 +194,13 @@ async def test_search_events_by_keyword_falls_back_to_title_search(http_client, 
 
 
 @respx.mock
-@pytest.mark.parametrize("status, message", [(401, "Authentication failed"), (500, "HTTP 500")])
-async def test_search_events_by_keyword_other_errors_are_raised(http_client, status, message):
+@pytest.mark.parametrize("status", [401, 500])
+async def test_search_events_by_keyword_other_errors_are_raised(http_client, status):
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError) as exc:
         await server.search_events_by_keyword("higgs")
+    # Assert on the status, not the client's wording of the message.
+    assert exc.value.__cause__.status_code == status
 
 
 @respx.mock
