@@ -338,8 +338,8 @@ async def test_http_read_only_mode_never_names_a_hidden_tool(indico_mcp_read_onl
 
 
 async def test_list_room_locations_without_configuration_gives_a_next_step(indico_mcp_url):
-    # Over HTTP there is no rooms catalogue, so with no configured locations
-    # this used to fail every time, pointing at a tool the caller cannot see.
+    # Over HTTP there is no rooms catalogue. With no configured locations the
+    # tool must still answer, without pointing at a tool the caller cannot see.
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("list_room_locations", {})
     assert result.data["locations"] == []
