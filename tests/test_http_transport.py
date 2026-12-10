@@ -7,7 +7,9 @@ endpoints these tests touch (`/api/user/` and one `/export/` resource).
 Nothing inside the indico-mcp process is patched.
 """
 
+import asyncio
 import logging
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -42,6 +44,8 @@ class FakeIndico:
     url: str
     user_lookups: int = 0
     export_auth: list[str | None] = field(default_factory=list)
+    # (event_id, Authorization header) for every export request.
+    export_seen: list[tuple[str, str | None]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -59,10 +63,16 @@ def fake_indico() -> Iterator[FakeIndico]:
             return Response(status_code=503)
         if auth == f"Bearer {MAINTENANCE}":
             return Response("<html>maintenance</html>", media_type="text/html")
+        if (m := re.fullmatch(r"Bearer tok(\d+)", auth)) is not None:
+            return JSONResponse({"id": int(m[1]), "email": f"u{m[1]}@example.org",
+                                 "first_name": "U", "last_name": m[1], "admin": False})
         return JSONResponse({"error": "invalid_token"}, status_code=401)
 
     async def export_event(request: Request) -> Response:
         state.export_auth.append(request.headers.get("authorization"))
+        # Yield so that concurrent callers' requests interleave here.
+        await asyncio.sleep(0.01)
+        state.export_seen.append((request.path_params["event_id"], request.headers.get("authorization")))
         return JSONResponse({"count": 1, "results": [
             {"id": request.path_params["event_id"], "title": "Weekly meeting",
              "startDate": {"date": "2026-01-02", "time": "10:00:00", "tz": "UTC"},
@@ -133,6 +143,19 @@ async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico)
     assert fake_indico.export_auth == [f"Bearer {GOOD}"]
 
 
+async def test_concurrent_callers_each_reach_indico_with_their_own_token(indico_mcp_url, fake_indico):
+    # One server and one IndicoClient serve every caller. Each caller's
+    # Indico request must carry that caller's token, even while other
+    # callers' requests are in flight (AF guide X1).
+    async def one(i: int) -> None:
+        async with Client(f"{indico_mcp_url}/mcp", auth=f"tok{i}") as c:
+            await c.call_tool("get_event_details", {"event_id": 100 + i})
+
+    await asyncio.gather(*(one(i) for i in range(10)))
+    assert len(fake_indico.export_seen) == 10
+    assert all(auth == f"Bearer tok{int(event_id) - 100}" for event_id, auth in fake_indico.export_seen)
+
+
 async def test_healthz_needs_no_token(indico_mcp_url):
     async with httpx.AsyncClient() as http:
         resp = await http.get(f"{indico_mcp_url}/healthz")
@@ -142,9 +165,9 @@ async def test_healthz_needs_no_token(indico_mcp_url):
 @respx.mock
 async def test_no_verified_caller_never_falls_back_to_an_anonymous_request():
     # The /mcp auth middleware means a tool never runs without a verified
-    # caller today. If a future route or library change broke that, an
-    # anonymous request would silently return public-only data instead of
-    # failing; the token provider must refuse rather than return None.
+    # caller. If a route or library change broke that, an anonymous request
+    # would silently return public-only data instead of failing; the token
+    # provider must refuse rather than return None.
     route = respx.get("https://indico.example/export/event/1.json").mock(
         return_value=httpx.Response(200, json={"results": []}))
     client = IndicoClient(InstanceConfig("default", "https://indico.example", None),
