@@ -226,6 +226,30 @@ def _instance_field() -> Any:
     )
 
 
+# HTTP statuses on which a tool treats a non-export endpoint as unavailable and
+# falls back to the export API: 404/405 when the route does not exist (or does
+# not accept GET) on this Indico version, and 403 when a bearer token lacks the
+# read:everything scope those routes require (e.g. a Classic API-only token),
+# which the export API does not need.
+_FALLBACK_STATUSES = frozenset({403, 404, 405})
+
+
+async def _export_events(client: IndicoClient, event_ids: list[int], **params: Any) -> list[dict]:
+    """
+    Fetch full event records for event_ids via the export API, in the order given.
+
+    Title and full-text search return little more than event IDs; the event export
+    adds category, location and description. params (e.g. from/to) are passed on,
+    so events outside a date range are dropped.
+    """
+    if not event_ids:
+        return []
+    data = await client.export("event/" + "-".join(str(i) for i in event_ids), **params)
+    # The export API returns IDs as strings, ordered by its own sort key.
+    by_id = {str(r.get("id")): r for r in extract_results(data)}
+    return [normalize_event(by_id[str(i)]) for i in event_ids if str(i) in by_id]
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
@@ -298,22 +322,25 @@ async def find_events_by_title(
     Example: searching 'AlbaNova ATLAS meeting' returns events whose category field
     reads 'Stockholm' with category_id=1384, immediately revealing where those
     meetings live so you can pass that ID to other tools.
+
+    Results are the most recent matches first. With a date filter, only the 100
+    most recent title matches are considered.
     """
     client = _client(instance)
-    params: dict[str, Any] = {
-        "q": title,
-        "from": from_date,
-        "to": to_date,
-        "limit": min(limit, 100),
-        "order": "start",
-    }
+    encoded = urllib.parse.quote(title, safe="")
+    # The title search ignores from/to, so with a date filter fetch a wider batch
+    # and let the event export (which honours from/to) drop the rest.
+    search_limit = 100 if from_date or to_date else min(limit, 100)
     try:
-        data = await client.export("categ/", **params)
+        data = await client.export(
+            f"event/search/{encoded}", limit=search_limit, order="start", descending="yes"
+        )
+        event_ids = [r["id"] for r in extract_results(data)]
+        events = await _export_events(client, event_ids, **{"from": from_date, "to": to_date})
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    results = extract_results(data)
-    return [normalize_event(r) for r in results[:limit]]
+    return events[:limit]
 
 
 @app.tool()
@@ -583,27 +610,33 @@ async def search_events_by_keyword(
     Full-text search for events matching a keyword.
 
     Uses the Indico search API if available, otherwise falls back to the
-    legacy title-search export endpoint. Returns matching events with id,
-    title, category, dates, and URL.
+    legacy title-search export endpoint (also when the token lacks the
+    read:everything scope the search API needs). Returns matching events
+    with id, title, category, dates, and URL.
     """
     client = _client(instance)
+    limit = min(limit, 100)
 
     # Try the modern search API first
+    event_ids: list[int] = []
     try:
-        data = await client.api("search/", q=keyword, scope="events", limit=limit)
-        # Modern search API returns {"results": {"events": {"results": [...], "total": n}}}
-        events_block = (
-            data.get("results", {}).get("events", {})
-            if isinstance(data.get("results"), dict)
-            else {}
-        )
-        raw_events = events_block.get("results", [])
-        if raw_events:
-            return [normalize_event(e) for e in raw_events[:limit]]
+        # Search API returns {"results": [{"event_id": ..., ...}], "pages": n}, one page at a time
+        page = 1
+        while len(event_ids) < limit:
+            data = await client.get("search/api/search", q=keyword, type="event", page=page)
+            event_ids += [r["event_id"] for r in data.get("results", []) if r.get("event_id")]
+            if page >= data.get("pages", 0):
+                break
+            page += 1
     except IndicoError as e:
-        if e.status_code != 404:
+        if e.status_code not in _FALLBACK_STATUSES:
             raise ValueError(str(e)) from e
-        # 404: modern search endpoint not available on this instance, fall through to legacy
+        # Search API not available on this instance or to this token, fall through to legacy
+    if event_ids:
+        try:
+            return await _export_events(client, event_ids[:limit])
+        except IndicoError as e:
+            raise ValueError(str(e)) from e
 
     # Legacy: search via the export title-search endpoint
     try:
@@ -621,31 +654,32 @@ async def list_category_info(
     instance: Annotated[str | None, _instance_field()] = None,
 ) -> dict:
     """
-    Get metadata about an Indico category: name, description, and subcategory IDs.
+    Get metadata about an Indico category: name, parent ID, and subcategory IDs.
 
     Useful for navigating the category hierarchy to find the right category_id
     before using search_category_events.
     """
     client = _client(instance)
 
-    # Try the REST API first (returns richer category data)
+    # Try the category info endpoint first (returns richer category data)
     try:
-        data = await client.api(f"categories/{category_id}/")
+        # Returns {"category": {"id", "title", "parent_path": [...]}, "subcategories": [...]}
+        data = await client.get(f"category/{category_id}/info")
+        category = data.get("category", {})
+        parent_path = category.get("parent_path") or []
         return {k: v for k, v in {
-            "id": data.get("id"),
-            "title": data.get("title"),
-            "description": data.get("description") or None,
-            "url": data.get("url"),
-            "parent_id": data.get("parent_id"),
+            "id": category.get("id"),
+            "title": category.get("title"),
+            "parent_id": parent_path[-1].get("id") if parent_path else None,
             "subcategories": [
                 {"id": c.get("id"), "title": c.get("title")}
                 for c in data.get("subcategories", [])
             ] or None,
         }.items() if v is not None}
     except IndicoError as e:
-        if e.status_code != 404:
+        if e.status_code not in _FALLBACK_STATUSES:
             raise ValueError(str(e)) from e
-        # 404: REST categories endpoint not available on this instance, fall through to export
+        # Category info endpoint not available on this instance or to this token, fall through to export
 
     # Fallback: infer from a minimal export call
     try:

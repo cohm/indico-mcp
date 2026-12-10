@@ -72,7 +72,7 @@ async def test_network_error_becomes_indico_error(client):
 
 @respx.mock
 async def test_api_404_status_code(client):
-    # search_events_by_keyword relies on this to fall back to the legacy endpoint.
+    # Callers rely on status_code to decide whether to fall back to the export API.
     respx.get(f"{BASE}/api/search/").mock(return_value=httpx.Response(404))
     with pytest.raises(IndicoError) as exc:
         await client.api("search/", q="x")

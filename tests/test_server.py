@@ -1,9 +1,13 @@
 import re
 
+import httpx
 import pytest
+import respx
 from fastmcp import Client
 
 from indico_mcp import server
+from indico_mcp.client import IndicoClient
+from indico_mcp.config import InstanceConfig
 
 
 class FakeClient:
@@ -74,3 +78,165 @@ async def test_get_category_contributions_explains_missing_scope(monkeypatch):
     use_fake(monkeypatch, {"count": 3, "results": [{"id": "7", "contributions": []}]})
     with pytest.raises(ValueError, match="legacy_api"):
         await server.get_category_contributions(5)
+
+
+# --- endpoints that must work on indico.cern.ch (Indico 3.3) -----------------
+
+BASE = "https://indico.example"
+
+
+@pytest.fixture
+async def http_client(monkeypatch):
+    """A real IndicoClient (requests intercepted by respx) used by the tools."""
+    client = IndicoClient(InstanceConfig(name="default", base_url=BASE, token=None))
+    monkeypatch.setattr(server, "_client", lambda instance: client)
+    yield client
+    await client.aclose()
+
+
+def export_result(results):
+    return httpx.Response(200, json={"count": len(results), "results": results})
+
+
+def raw_event(event_id, title, category_id):
+    return {"id": str(event_id), "title": title, "categoryId": category_id,
+            "category": f"Category {category_id}",
+            "startDate": {"date": "2024-07-17", "time": "09:00:00", "tz": "UTC"}}
+
+
+@respx.mock
+async def test_find_events_by_title_uses_title_search_then_event_export(http_client):
+    search = respx.get(f"{BASE}/export/event/search/ICHEP%202024.json").mock(
+        return_value=export_result([{"id": 2, "title": "ICHEP 2024"},
+                                    {"id": 1, "title": "ICHEP 2024 satellite"}])
+    )
+    # The export API returns events in its own order; the title-search order is kept.
+    details = respx.get(f"{BASE}/export/event/2-1.json").mock(
+        return_value=export_result([raw_event(1, "ICHEP 2024 satellite", 7),
+                                    raw_event(2, "ICHEP 2024", 6725)])
+    )
+
+    events = await server.find_events_by_title("ICHEP 2024", limit=5)
+
+    assert [(e["id"], e["category_id"]) for e in events] == [("2", 6725), ("1", 7)]
+    assert dict(search.calls.last.request.url.params) == {
+        "limit": "5", "order": "start", "descending": "yes",
+    }
+    assert dict(details.calls.last.request.url.params) == {}
+
+
+@respx.mock
+async def test_find_events_by_title_applies_dates_via_event_export(http_client):
+    # The title search ignores from/to, so it fetches a wider batch and the
+    # event export (which honours from/to) drops events outside the range.
+    search = respx.get(f"{BASE}/export/event/search/ICHEP.json").mock(
+        return_value=export_result([{"id": 3, "title": "ICHEP"}, {"id": 2, "title": "ICHEP"}])
+    )
+    details = respx.get(f"{BASE}/export/event/3-2.json").mock(
+        return_value=export_result([raw_event(2, "ICHEP", 6725)])
+    )
+
+    events = await server.find_events_by_title(
+        "ICHEP", from_date="2024-01-01", to_date="2024-12-31", limit=1,
+    )
+
+    assert [e["id"] for e in events] == ["2"]
+    assert search.calls.last.request.url.params["limit"] == "100"
+    assert dict(details.calls.last.request.url.params) == {
+        "from": "2024-01-01", "to": "2024-12-31",
+    }
+
+
+@respx.mock
+async def test_find_events_by_title_no_matches(http_client):
+    respx.get(f"{BASE}/export/event/search/nothing.json").mock(return_value=export_result([]))
+    assert await server.find_events_by_title("nothing") == []
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+async def test_search_events_by_keyword_uses_search_api_pages(http_client):
+    def search_page(request):
+        page = request.url.params.get("page")
+        hits = {"1": [{"event_id": 11}, {"event_id": 12}], "2": [{"event_id": 13}, {"event_id": 14}]}
+        return httpx.Response(200, json={"pages": 2, "total": 4, "results": hits[page]})
+
+    search = respx.get(f"{BASE}/search/api/search").mock(side_effect=search_page)
+    details = respx.get(f"{BASE}/export/event/11-12-13.json").mock(
+        return_value=export_result([raw_event(13, "C", 3), raw_event(11, "A", 1),
+                                    raw_event(12, "B", 2)])
+    )
+
+    events = await server.search_events_by_keyword("higgs", limit=3)
+
+    assert [e["id"] for e in events] == ["11", "12", "13"]
+    assert [dict(c.request.url.params) for c in search.calls] == [
+        {"q": "higgs", "type": "event", "page": "1"},
+        {"q": "higgs", "type": "event", "page": "2"},
+    ]
+    assert details.called
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [403, 404, 405])
+async def test_search_events_by_keyword_falls_back_to_title_search(http_client, status):
+    # 404/405: no search API on this instance; 403: the token lacks the
+    # read:everything scope (e.g. a Classic API-only token).
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
+    legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result([raw_event(5, "Higgs", 1)])
+    )
+
+    events = await server.search_events_by_keyword("higgs", limit=2)
+
+    assert [e["id"] for e in events] == ["5"]
+    assert legacy.calls.last.request.url.params["limit"] == "2"
+
+
+@respx.mock
+@pytest.mark.parametrize("status, message", [(401, "Authentication failed"), (500, "HTTP 500")])
+async def test_search_events_by_keyword_other_errors_are_raised(http_client, status, message):
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
+    with pytest.raises(ValueError, match=message):
+        await server.search_events_by_keyword("higgs")
+
+
+@respx.mock
+async def test_list_category_info_uses_category_info_endpoint(http_client):
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(200, json={
+        "category": {"id": 6725, "title": "Conferences",
+                     "parent_path": [{"id": 0, "title": "Home"},
+                                     {"id": 6741, "title": "Conferences, Workshops and Events"}]},
+        "subcategories": [{"id": 1, "title": "Sub", "deep_event_count": 3}],
+        "success": True,
+    }))
+
+    assert await server.list_category_info(6725) == {
+        "id": 6725,
+        "title": "Conferences",
+        "parent_id": 6741,
+        "subcategories": [{"id": 1, "title": "Sub"}],
+    }
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [403, 404, 405])
+async def test_list_category_info_falls_back_to_export(http_client, status):
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(status))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(return_value=export_result([]))
+
+    info = await server.list_category_info(6725)
+
+    assert info["id"] == 6725
+    assert "not available" in info["note"]
+
+
+@respx.mock
+async def test_list_category_info_login_page_is_an_error(http_client):
+    # A protected category redirects anonymous users to the login page; the
+    # export fallback would hide that, so it is surfaced instead.
+    respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(
+        200, text="<html>login</html>", headers={"content-type": "text/html"},
+    ))
+    with pytest.raises(ValueError):
+        await server.list_category_info(6733)
