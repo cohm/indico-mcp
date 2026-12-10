@@ -21,6 +21,7 @@ Works with any Indico instance — configure multiple instances simultaneously a
 | `list_category_info` | Category name, description, and direct subcategories with names |
 | `list_event_attachments` | Paginated attachments (`items` + `pagination`) for an event or contribution |
 | `download_attachment` | Download an attachment file to disk given its download URL |
+| `get_attachment_content` | Return an attachment inline (up to 2 MB) with its metadata; offered instead of `download_attachment` in HTTP mode and with `--read-only` |
 | `list_room_locations` | List known room booking sites for this instance |
 | `discover_rooms` | Scan reservation history to build a local room catalogue |
 | `search_rooms` | Find rooms by name and get their numeric IDs (needed for booking) |
@@ -187,7 +188,8 @@ Tools that would write to the server's own disk are swapped out in HTTP mode:
 
 `--read-only` (either transport) hides `book_room`, the only tool that changes
 anything in Indico, and the tools that write to local disk
-(`download_attachment`, `discover_rooms`).
+(`download_attachment`, `discover_rooms`). `get_attachment_content`, which
+writes nothing, is offered in their place, as in HTTP mode.
 
 HTTP mode serves exactly one Indico instance, because a token is only valid at
 the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,

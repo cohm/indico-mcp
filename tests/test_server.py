@@ -1,6 +1,8 @@
 import re
 
+import httpx
 import pytest
+import respx
 from fastmcp import Client
 
 from indico_mcp import server
@@ -86,6 +88,9 @@ async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
     # download_attachment and discover_rooms write to the local disk (AF guide P5).
     assert names.isdisjoint({"book_room", "download_attachment", "discover_rooms"})
     assert "get_event_details" in names
+    # Reading a file inline writes nothing, so it stays available.
+    assert "get_attachment_content" in names
+    assert "get_attachment_content" in instructions
     for hidden in ("book_room", "download_attachment", "discover_rooms"):
         assert hidden not in instructions
     server.set_read_only(False)
@@ -109,3 +114,17 @@ async def test_stdio_book_room_keeps_booked_for(monkeypatch):
     async with Client(server.app) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
     assert "booked_for" in tool.input_schema["properties"]
+
+
+@respx.mock
+async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_TOKEN", "indp_mine")
+    url = "https://indico.example/event/1/attachments/2/3/slides.pdf"
+    route = respx.get(url).mock(return_value=httpx.Response(
+        200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}))
+    server.set_read_only(True)
+    async with Client(server.app) as c:
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert result.structured_content["content_included"] is True
+    assert route.calls.last.request.headers["Authorization"] == "Bearer indp_mine"

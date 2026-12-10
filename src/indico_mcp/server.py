@@ -16,7 +16,7 @@ Tools:
   list_category_info         — metadata about a category, with subcategory names
   list_event_attachments     — list file attachments for an event or contribution
   download_attachment        — download an attachment file to disk
-  get_attachment_content     — return an attachment's content inline (HTTP mode)
+  get_attachment_content     — return an attachment's content inline (HTTP mode or --read-only)
   search_rooms               — find rooms by name and get their IDs (needed for book_room)
   list_room_locations        — list known room booking sites for this instance
   discover_rooms             — scan reservation history to build a local room catalogue
@@ -95,8 +95,9 @@ _read_only: bool = False
 # but on a shared HTTP server the files land where the caller can't reach them
 # and, for download_attachment(save_to=...), at any path the caller names.
 LOCAL_FILES_TAG = "local-files"
-# Tools only offered over HTTP (replacements for the local-files tools).
-HTTP_ONLY_TAG = "http-only"
+# Tools offered whenever the local-files tools are hidden (HTTP mode or
+# --read-only): they return content inline and write nothing to disk.
+INLINE_FILES_TAG = "inline-files"
 # Tools that change state in Indico; hidden by --read-only.
 WRITE_TAG = "write"
 
@@ -219,7 +220,7 @@ _INSTRUCTIONS_FILES_LOCAL = """- **Download a file:** download_attachment — do
   (from list_event_attachments) and saves it locally.
 """
 
-_INSTRUCTIONS_FILES_HTTP = """- **Read a file:** get_attachment_content — returns a file given its download_url
+_INSTRUCTIONS_FILES_INLINE = """- **Read a file:** get_attachment_content — returns a file given its download_url
   (from list_event_attachments) inline, up to 2 MB. A larger file comes back as its
   metadata and URL only; give the user the URL to open it in their browser.
 """
@@ -275,10 +276,7 @@ def _instructions(*, http: bool, read_only: bool) -> str:
     """Server instructions naming only the tools this configuration exposes."""
     local_files = not http and not read_only
     parts = [_INSTRUCTIONS_GENERAL, _INSTRUCTIONS_FILES_HEADER]
-    if local_files:
-        parts.append(_INSTRUCTIONS_FILES_LOCAL)
-    if http:
-        parts.append(_INSTRUCTIONS_FILES_HTTP)
+    parts.append(_INSTRUCTIONS_FILES_LOCAL if local_files else _INSTRUCTIONS_FILES_INLINE)
     parts += ["\n", _INSTRUCTIONS_ROOMS_HEADER]
     parts.append(_INSTRUCTIONS_ROOMS_SEARCH_LOCAL if local_files else _INSTRUCTIONS_ROOMS_SEARCH)
     parts.append(_INSTRUCTIONS_ROOMS_RESERVATIONS)
@@ -351,7 +349,7 @@ def _apply_mode() -> None:
     """Expose the tools, and instructions, for the current transport and --read-only."""
     for tag, enabled in (
         (LOCAL_FILES_TAG, _local_files_enabled()),
-        (HTTP_ONLY_TAG, _bearer_auth),
+        (INLINE_FILES_TAG, not _local_files_enabled()),
         (WRITE_TAG, not _read_only),
     ):
         if enabled:
@@ -987,7 +985,7 @@ async def download_attachment(
     }
 
 
-@app.tool(tags={HTTP_ONLY_TAG}, output_schema=AttachmentContent.model_json_schema())
+@app.tool(tags={INLINE_FILES_TAG}, output_schema=AttachmentContent.model_json_schema())
 async def get_attachment_content(
     download_url: Annotated[str, Field(description="The download_url from list_event_attachments output.")],
     instance: Annotated[str | None, _instance_field()] = None,
@@ -1042,10 +1040,6 @@ async def get_attachment_content(
 def _mime_type(content_type: str) -> str:
     """A Content-Type header without its parameters (e.g. charset)."""
     return content_type.split(";")[0].strip() or "application/octet-stream"
-
-
-# Offered only once configure_http_mode() runs.
-app.disable(tags={HTTP_ONLY_TAG})
 
 
 # ---------------------------------------------------------------------------
@@ -1535,6 +1529,11 @@ async def book_room(
         return await client.post_form("roomBooking/bookRoom.json", **api_params)
     except IndicoError as e:
         raise ValueError(str(e)) from e
+
+
+# The default (stdio, read-write) tool set comes from the same code that
+# builds every other mode.
+_apply_mode()
 
 
 # ---------------------------------------------------------------------------
