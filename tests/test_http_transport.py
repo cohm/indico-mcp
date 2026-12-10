@@ -366,3 +366,16 @@ async def test_search_rooms_without_location_names_the_location_argument(indico_
     assert "location" in text
     assert "discover_rooms" not in text
 
+
+# --- identity is ambient (AF guide U6) ---------------------------------------
+
+async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
+        result = await c.call_tool("book_room", {
+            "room_id": 1, "from_dt": "2027-01-04T10:00", "to_dt": "2027-01-04T11:00",
+            "reason": "test", "booked_for": "someone-else", "dry_run": True,
+        }, raise_on_error=False)
+    assert "booked_for" not in tool.input_schema["properties"]
+    assert result.is_error
+    assert "booked_for" in result.content[0].text

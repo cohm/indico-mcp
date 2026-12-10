@@ -182,6 +182,8 @@ Tools that would write to the server's own disk are swapped out in HTTP mode:
 - `discover_rooms` is not offered, and the room tools never read a rooms cache
   file, because one catalogue would be shared by every caller. They use the
   configured `INDICO_ROOM_LOCATIONS` and live lookups instead.
+- `book_room` takes no `booked_for` argument: the caller's own token is
+  always the one booking.
 
 `--read-only` (either transport) hides `book_room`, the only tool that changes
 anything in Indico, and the tools that write to local disk

@@ -108,3 +108,9 @@ async def test_read_only_list_room_locations_gives_a_next_step(monkeypatch, tmp_
     assert result.data["locations"] == []
     assert "discover_rooms" not in result.data["next_step"]
 
+
+async def test_stdio_book_room_keeps_booked_for(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    async with Client(server.app) as c:
+        [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
+    assert "booked_for" in tool.input_schema["properties"]

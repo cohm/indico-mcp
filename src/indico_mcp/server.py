@@ -51,7 +51,9 @@ from typing import Annotated, Any
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools import ToolResult
+from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
 from mcp.types import TextContent
 from pydantic import Field
@@ -102,6 +104,13 @@ WRITE_TAG = "write"
 # it lands in the model's context, so it is capped far below
 # download_attachment's 100 MB on-disk limit (AF guide B1).
 HTTP_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+
+# Identity is the caller's own token over HTTP, so book_room does not offer
+# booked_for there (AF guide U6). Hiding it with a transform keeps one
+# book_room implementation for both transports.
+_HTTP_TOOL_TRANSFORM = ToolTransform({
+    "book_room": ToolTransformConfig(arguments={"booked_for": ArgTransformConfig(hide=True)}),
+})
 
 
 def _caller_token() -> str:
@@ -275,7 +284,9 @@ def _instructions(*, http: bool, read_only: bool) -> str:
     parts.append(_INSTRUCTIONS_ROOMS_RESERVATIONS)
     if not read_only:
         parts.append(_INSTRUCTIONS_ROOMS_BOOK)
-        parts.append(_INSTRUCTIONS_ROOMS_BOOKED_FOR)
+        # booked_for is not offered over HTTP (identity is the caller's token).
+        if not http:
+            parts.append(_INSTRUCTIONS_ROOMS_BOOKED_FOR)
     parts += [_INSTRUCTIONS_LOCATIONS_HEADER,
               _INSTRUCTIONS_LOCATIONS_LOCAL if local_files else _INSTRUCTIONS_LOCATIONS]
     return "".join(parts)
@@ -318,6 +329,7 @@ def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None
             "unset INDICO_TOKEN (or INDICO_<NAME>_TOKEN) so no shared token is served."
         )
     app.auth = IndicoTokenVerifier(instance.base_url, cache_ttl_seconds=cache_ttl_seconds)
+    app.add_transform(_HTTP_TOOL_TRANSFORM)
     _bearer_auth = True
     _apply_mode()
 
@@ -333,6 +345,9 @@ def reset_http_mode() -> None:
     """Undo configure_http_mode (used by tests)."""
     global _bearer_auth
     app.auth = None
+    # FastMCP has no public way to remove a transform; this is test-only.
+    if _HTTP_TOOL_TRANSFORM in app._transforms:
+        app._transforms.remove(_HTTP_TOOL_TRANSFORM)
     _bearer_auth = False
     _apply_mode()
 
@@ -1477,7 +1492,8 @@ async def book_room(
     automatically on failure.
 
     IMPERSONATION: the booked_for parameter allows booking on behalf of another
-    user. Only use it when the user has explicitly authorised this action.
+    user. Only use it when the user has explicitly authorised this action. It is
+    not offered over HTTP, where the token owner is always the one booking.
 
     Returns the booking confirmation from Indico, including the reservation ID if
     successful. When dry_run=True, returns the parameters that would have been sent
