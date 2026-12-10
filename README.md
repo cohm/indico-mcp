@@ -184,7 +184,8 @@ Tools that would write to the server's own disk are swapped out in HTTP mode:
   configured `INDICO_ROOM_LOCATIONS` and live lookups instead.
 
 `--read-only` (either transport) hides `book_room`, the only tool that changes
-anything in Indico.
+anything in Indico, and the tools that write to local disk
+(`download_attachment`, `discover_rooms`).
 
 HTTP mode serves exactly one Indico instance, because a token is only valid at
 the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,

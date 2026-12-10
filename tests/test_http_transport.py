@@ -9,6 +9,7 @@ Nothing inside the indico-mcp process is patched.
 
 import asyncio
 import base64
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -108,6 +109,21 @@ def indico_mcp_url(monkeypatch, fake_indico) -> Iterator[str]:
             yield f"http://127.0.0.1:{port}"
     finally:
         server.reset_http_mode()
+
+
+@pytest.fixture
+def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
+    # The AF configuration: HTTP mode with --read-only.
+    monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
+    server.set_read_only(True)
+    server.configure_http_mode(Config())
+    port = free_port()
+    try:
+        with serve(server.app.http_app(stateless_http=True), port):
+            yield f"http://127.0.0.1:{port}"
+    finally:
+        server.reset_http_mode()
+        server.set_read_only(False)
 
 
 async def _post_initialize(url: str, token: str | None) -> httpx.Response:
@@ -305,4 +321,48 @@ async def test_reset_restores_the_stdio_tool_set(indico_mcp_url):
     assert "download_attachment" in names
     assert "discover_rooms" in names
     assert "get_attachment_content" not in names
+
+
+# --- no text names a tool the caller cannot see ------------------------------
+
+# Every tool the server registers, from the module docstring's tool list.
+ALL_TOOLS = set(re.findall(r"^  (\w+)\s+—", server.__doc__, re.MULTILINE))
+
+
+async def _hidden_tools_named(url: str) -> set[str]:
+    async with Client(f"{url}/mcp", auth=GOOD) as c:
+        listed = await c.list_tools()
+        instructions = c.instructions or ""
+    hidden = ALL_TOOLS - {t.name for t in listed}
+    texts = [instructions] + [json.dumps(t.model_dump(mode="json")) for t in listed]
+    return {name for name in hidden for text in texts if re.search(rf"\b{name}\b", text)}
+
+
+async def test_http_mode_never_names_a_hidden_tool(indico_mcp_url):
+    assert await _hidden_tools_named(indico_mcp_url) == set()
+
+
+async def test_http_read_only_mode_never_names_a_hidden_tool(indico_mcp_read_only_url):
+    async with Client(f"{indico_mcp_read_only_url}/mcp", auth=GOOD) as c:
+        assert "book_room" not in {t.name for t in await c.list_tools()}
+    assert await _hidden_tools_named(indico_mcp_read_only_url) == set()
+
+
+async def test_list_room_locations_without_configuration_gives_a_next_step(indico_mcp_url):
+    # Over HTTP there is no rooms catalogue, so with no configured locations
+    # this used to fail every time, pointing at a tool the caller cannot see.
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.data["locations"] == []
+    assert "INDICO_ROOM_LOCATIONS" in result.data["next_step"]
+    assert "search_rooms" in result.data["next_step"]
+
+
+async def test_search_rooms_without_location_names_the_location_argument(indico_mcp_url):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("search_rooms", {"name_filter": "Xenon"}, raise_on_error=False)
+    assert result.is_error
+    text = result.content[0].text
+    assert "location" in text
+    assert "discover_rooms" not in text
 
