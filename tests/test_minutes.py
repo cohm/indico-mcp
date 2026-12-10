@@ -65,7 +65,7 @@ def raw_event(monkeypatch):
     return event
 
 
-def assert_no_notes(value):
+def assert_no_notes(value: object) -> None:
     if isinstance(value, dict):
         assert "note" not in value
         for child in value.values():

@@ -1,4 +1,5 @@
 import re
+from typing import Any
 
 import httpx
 import pytest
@@ -7,23 +8,23 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from indico_mcp import server
-from indico_mcp.client import IndicoClient
+from indico_mcp.client import IndicoClient, IndicoError
 from indico_mcp.config import InstanceConfig
 
 
 class FakeClient:
     """Stands in for IndicoClient; returns a canned export response."""
 
-    def __init__(self, response):
+    def __init__(self, response: dict[str, Any]) -> None:
         self.response = response
-        self.calls = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def export(self, resource, **params):
+    async def export(self, resource: str, **params: Any) -> dict[str, Any]:
         self.calls.append((resource, params))
         return self.response
 
 
-def use_fake(monkeypatch, response):
+def use_fake(monkeypatch: pytest.MonkeyPatch, response: dict[str, Any]) -> FakeClient:
     fake = FakeClient(response)
     monkeypatch.setattr(server, "_client", lambda _instance: fake)
     return fake
@@ -202,11 +203,11 @@ async def http_client(monkeypatch):
     await client.aclose()
 
 
-def export_result(results):
+def export_result(results: list[dict[str, Any]]) -> httpx.Response:
     return httpx.Response(200, json={"count": len(results), "results": results})
 
 
-def raw_event(event_id, title, category_id):
+def raw_event(event_id: int | str, title: str, category_id: int) -> dict[str, Any]:
     return {
         "id": str(event_id),
         "title": title,
@@ -344,6 +345,7 @@ async def test_search_events_by_keyword_other_errors_are_raised(status):
     with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
         await server.search_events_by_keyword("higgs")
     # Assert on the status, not the client's wording of the message.
+    assert isinstance(exc.value.__cause__, IndicoError)
     assert exc.value.__cause__.status_code == status
 
 
@@ -438,6 +440,7 @@ async def test_search_events_by_keyword_refused_twice_is_an_error():
     )
     with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
         await server.search_events_by_keyword("higgs")
+    assert isinstance(exc.value.__cause__, IndicoError)
     assert exc.value.__cause__.status_code == 403
 
 
