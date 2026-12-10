@@ -1,9 +1,12 @@
 """
 End-to-end tests against a real Indico instance.
 
-Opt-in, because they need network access:
+Marked slow, so they only run with --runslow, because they need network
+access:
 
-    INDICO_E2E_URL=https://indico.cern.ch uv run pytest tests/test_e2e_client.py -v
+    pixi run test-slow tests/integration/test_e2e_client.py
+
+INDICO_E2E_URL selects the instance (default https://indico.cern.ch).
 """
 
 import os
@@ -14,9 +17,9 @@ from indico_mcp.client import IndicoClient, IndicoError
 from indico_mcp.config import InstanceConfig
 
 # Read at import time: the autouse conftest fixture clears INDICO_* per test.
-E2E_URL = os.environ.get("INDICO_E2E_URL")
+E2E_URL = os.environ.get("INDICO_E2E_URL", "https://indico.cern.ch")
 
-pytestmark = pytest.mark.skipif(not E2E_URL, reason="set INDICO_E2E_URL to run against a real Indico")
+pytestmark = pytest.mark.slow
 
 
 async def test_real_indico_refusal_of_an_unknown_token_is_reported():

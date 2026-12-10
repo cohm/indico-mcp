@@ -67,7 +67,27 @@ build.hooks.vcs.version-file = "src/indico_mcp/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/indico_mcp"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+[tool.pytest]
+minversion = "9.0"
+addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
+strict = true
+filterwarnings = [
+  "error",
+]
+log_level = "INFO"
+testpaths = [
+  "tests",
+]
+markers = [
+    "slow: tests against a live Indico instance (skipped by default, use --runslow to run)",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+
+[tool.coverage]
+run.source = ["indico_mcp"]
+report.exclude_also = [
+  '\.\.\.',
+  'if typing.TYPE_CHECKING:',
+]

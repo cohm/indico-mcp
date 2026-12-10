@@ -1,8 +1,9 @@
 """
 End-to-end tests against a real Indico instance, through the MCP server.
 
-Opt-in: set INDICO_E2E_URL (e.g. https://indico.cern.ch) to run them, and
-optionally INDICO_E2E_TOKEN. The expected data (ICHEP 2024, the Conferences
+Marked slow, so they only run with --runslow (`pixi run test-slow`).
+INDICO_E2E_URL selects the instance (default https://indico.cern.ch) and
+INDICO_E2E_TOKEN, if set, is used. The expected data (ICHEP 2024, the Conferences
 category) is public on indico.cern.ch, so no token is needed there.
 """
 
@@ -16,10 +17,10 @@ from indico_mcp import server
 
 # Read at import time: the autouse clean_indico_env fixture removes INDICO_*
 # variables before each test runs.
-E2E_URL = os.environ.get("INDICO_E2E_URL")
+E2E_URL = os.environ.get("INDICO_E2E_URL", "https://indico.cern.ch")
 E2E_TOKEN = os.environ.get("INDICO_E2E_TOKEN")
 
-pytestmark = pytest.mark.skipif(not E2E_URL, reason="set INDICO_E2E_URL to run e2e tests")
+pytestmark = pytest.mark.slow
 
 ICHEP_2024_ID = "1291157"
 CONFERENCES_CATEGORY_ID = 6725

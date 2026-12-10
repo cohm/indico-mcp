@@ -1,12 +1,12 @@
 """
 End-to-end tests of HTTP mode against a real Indico instance.
 
-Opt-in, because they need network access and (for the full flow) a personal
-token:
+Marked slow, so they only run with --runslow, because they need network
+access and (for the full flow) a personal token:
 
-    INDICO_E2E_URL=https://indico.cern.ch \\
-    INDICO_E2E_TOKEN=indp_... \\
-    uv run pytest tests/test_e2e_indico.py -v
+    INDICO_E2E_TOKEN=indp_... pixi run test-slow tests/integration/test_e2e_indico.py
+
+INDICO_E2E_URL selects the instance (default https://indico.cern.ch).
 
 The token needs the "Classic API (read only)" scope (`read:legacy_api`, for
 `/export/`) and "User information (read only)" (`read:user`, for the token
@@ -26,10 +26,10 @@ from indico_mcp.auth import IndicoTokenVerifier
 from indico_mcp.config import Config
 
 # Read at import time: the autouse conftest fixture clears INDICO_* per test.
-E2E_URL = os.environ.get("INDICO_E2E_URL")
+E2E_URL = os.environ.get("INDICO_E2E_URL", "https://indico.cern.ch")
 E2E_TOKEN = os.environ.get("INDICO_E2E_TOKEN")
 
-pytestmark = pytest.mark.skipif(not E2E_URL, reason="set INDICO_E2E_URL to run against a real Indico")
+pytestmark = pytest.mark.slow
 
 needs_token = pytest.mark.skipif(not E2E_TOKEN, reason="set INDICO_E2E_TOKEN for the authenticated flow")
 
