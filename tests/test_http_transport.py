@@ -73,7 +73,7 @@ def fake_indico() -> Iterator[FakeIndico]:
                     "id": 7,
                     "email": "u@example.org",
                     "first_name": "U",
-                    "last_name": "Ser",
+                    "last_name": "User",
                     "admin": False,
                 }
             )

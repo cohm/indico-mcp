@@ -26,6 +26,8 @@ repos:
       - id: mixed-line-ending
       - id: name-tests-test
         args: ["--pytest-test-first"]
+        # Shared loopback-server helpers imported by the HTTP and live tests.
+        exclude: ^tests/_servers\.py$
       - id: trailing-whitespace
 
   - repo: https://github.com/rbubley/mirrors-prettier
