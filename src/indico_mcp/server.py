@@ -81,9 +81,16 @@ _clients: dict[str, IndicoClient] = {}
 _bearer_auth: bool = False
 
 
-def _caller_token() -> str | None:
+def _caller_token() -> str:
+    """Token provider for HTTP mode: the verified caller's own Indico token.
+
+    Raises rather than returning None, so a request with no verified caller
+    fails closed instead of reaching Indico anonymously.
+    """
     access = get_access_token()
-    return access.token if access else None
+    if access is None:
+        raise RuntimeError("no verified caller for this request; refusing to call Indico anonymously")
+    return access.token
 
 
 @asynccontextmanager

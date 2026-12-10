@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 import httpx
 import pytest
+import respx
 from fastmcp import Client
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -21,7 +22,8 @@ from starlette.routing import Route
 
 from _servers import free_port, serve
 from indico_mcp import server
-from indico_mcp.config import Config
+from indico_mcp.client import IndicoClient
+from indico_mcp.config import Config, InstanceConfig
 
 GOOD = "good-token"
 DOWN = "indico-is-down"
@@ -135,6 +137,24 @@ async def test_healthz_needs_no_token(indico_mcp_url):
     async with httpx.AsyncClient() as http:
         resp = await http.get(f"{indico_mcp_url}/healthz")
     assert resp.status_code == 200
+
+
+@respx.mock
+async def test_no_verified_caller_never_falls_back_to_an_anonymous_request():
+    # The /mcp auth middleware means a tool never runs without a verified
+    # caller today. If a future route or library change broke that, an
+    # anonymous request would silently return public-only data instead of
+    # failing; the token provider must refuse rather than return None.
+    route = respx.get("https://indico.example/export/event/1.json").mock(
+        return_value=httpx.Response(200, json={"results": []}))
+    client = IndicoClient(InstanceConfig("default", "https://indico.example", None),
+                          server._caller_token)
+    try:
+        with pytest.raises(RuntimeError, match="no verified caller"):
+            await client.export("event/1")
+    finally:
+        await client.aclose()
+    assert not route.called
 
 
 # --- configuration -----------------------------------------------------------
