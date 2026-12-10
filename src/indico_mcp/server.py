@@ -63,7 +63,7 @@ from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
 from .client import FileTooLargeError, IndicoClient, IndicoError
-from .config import Config
+from .config import Config, InstanceConfig
 from .models import (
     AttachmentContent,
     extract_results,
@@ -127,13 +127,36 @@ def _caller_token() -> str:
     return access.token
 
 
+def _credential_hint(instance: InstanceConfig) -> str:
+    """Advice appended to token errors: how this caller gets a working token.
+
+    Over HTTP the token is the caller's own, issued through their MCP client
+    or the portal that brokers it, so the server's environment is not theirs
+    to change. In stdio mode the token comes from the server's environment.
+    """
+    if _bearer_auth:
+        return (
+            "Your Indico token comes from your MCP client: re-link your Indico "
+            "account in the AF portal or in your MCP client to get a fresh one."
+        )
+    variable = "INDICO_TOKEN" if instance.name == "default" else f"INDICO_{instance.name.upper()}_TOKEN"
+    return (
+        f"Set {variable} to a 'Classic API' token created at "
+        f"{instance.base_url}/user/tokens/."
+    )
+
+
 @asynccontextmanager
 async def lifespan(server: FastMCP):  # noqa: ARG001
     global _config, _clients
     _config = Config()
     token_provider = _caller_token if _bearer_auth else None
     _clients = {
-        name: IndicoClient(_config.get(name), token_provider)
+        name: IndicoClient(
+            _config.get(name),
+            token_provider,
+            credential_hint=_credential_hint(_config.get(name)),
+        )
         for name in _config.instance_names
     }
     yield

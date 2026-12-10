@@ -4,6 +4,7 @@ import httpx
 import pytest
 import respx
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from indico_mcp import server
 from indico_mcp.client import IndicoClient
@@ -130,6 +131,32 @@ async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert result.structured_content["content_included"] is True
     assert route.calls.last.request.headers["Authorization"] == "Bearer indp_mine"
+
+
+@respx.mock
+async def test_stdio_refused_token_hint_names_indico_token(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(return_value=httpx.Response(
+        400, json={"error": "invalid_token", "error_description": "revoked"}))
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError) as exc:
+            await c.call_tool("get_event_details", {"event_id": 1})
+    message = str(exc.value)
+    assert "invalid_token" in message
+    assert "INDICO_TOKEN" in message
+    assert "https://indico.example/user/tokens/" in message
+
+
+@respx.mock
+async def test_stdio_refused_token_hint_names_the_instance_token_variable(monkeypatch):
+    monkeypatch.setenv("INDICO_INSTANCES", "cern")
+    monkeypatch.setenv("INDICO_CERN_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_CERN_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(return_value=httpx.Response(401))
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="INDICO_CERN_TOKEN"):
+            await c.call_tool("get_event_details", {"event_id": 1})
 
 
 # --- endpoints that must work on indico.cern.ch (Indico 3.3) -----------------

@@ -19,6 +19,7 @@ import httpx
 import pytest
 import respx
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -33,6 +34,7 @@ GOOD = "good-token"
 DOWN = "indico-is-down"
 MAINTENANCE = "indico-serves-a-maintenance-page"
 PDF_BYTES = b"%PDF-1.4 fake slides"
+REFUSED_EVENT = "13"
 
 INITIALIZE = {
     "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -74,6 +76,10 @@ def fake_indico() -> Iterator[FakeIndico]:
 
     async def export_event(request: Request) -> Response:
         state.export_auth.append(request.headers.get("authorization"))
+        if request.path_params["event_id"] == REFUSED_EVENT:
+            # Indico refusing the caller's token, e.g. after it was revoked.
+            return JSONResponse({"error": "invalid_token", "error_description": "revoked"},
+                                status_code=400)
         # Yield so that concurrent callers' requests interleave here.
         await asyncio.sleep(0.01)
         state.export_seen.append((request.path_params["event_id"], request.headers.get("authorization")))
@@ -161,6 +167,19 @@ async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico)
         result = await c.call_tool("get_event_details", {"event_id": 42})
     assert result.data["title"] == "Weekly meeting"
     assert fake_indico.export_auth == [f"Bearer {GOOD}"]
+
+
+async def test_refused_token_hint_points_to_relinking_not_indico_token(indico_mcp_url):
+    # Over HTTP the token is the caller's own, issued through their MCP client
+    # (or the AF portal that brokers it); the server's environment is not
+    # theirs to change.
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        with pytest.raises(ToolError) as exc:
+            await c.call_tool("get_event_details", {"event_id": int(REFUSED_EVENT)})
+    message = str(exc.value)
+    assert "invalid_token" in message
+    assert "re-link your Indico account" in message
+    assert "INDICO_TOKEN" not in message
 
 
 async def test_concurrent_callers_each_reach_indico_with_their_own_token(indico_mcp_url, fake_indico):
