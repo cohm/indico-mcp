@@ -85,12 +85,14 @@ build = { cmd = "python -m build", depends-on = ["build-clean"], description = "
 build-check = { cmd = "twine check --strict ./dist/*", depends-on = ["build"], description = "Run twine to check" }
 
 [environments]
+# The default environment is py314's, so `pixi run test` needs no `-e`.
+default = { features = ["test", "py314"], solve-group = "py314" }
 docs = ["docs"]
 dev = ["dev"]
 py311 = ["test", "py311"]
 py312 = ["test", "py312"]
 py313 = ["test", "py313"]
-py314 = ["test", "py314"]
+py314 = { features = ["test", "py314"], solve-group = "py314" }
 
 [tasks]
 # Composite tasks that span multiple features
