@@ -90,6 +90,7 @@ class IndicoTokenVerifier(TokenVerifier):
         cache_ttl_seconds: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Check tokens against ``base_url``'s /api/user/, caching successes."""
         super().__init__()
         self._user_url = f"{base_url.rstrip('/')}/api/user/"
         self._ttl = cache_ttl_seconds
@@ -97,6 +98,7 @@ class IndicoTokenVerifier(TokenVerifier):
         self._cache: dict[str, _CacheEntry] = {}
 
     def get_middleware(self) -> list[Middleware]:
+        """Add the middleware that turns an Indico outage into HTTP 503."""
         return [Middleware(_IndicoUnavailableMiddleware), *super().get_middleware()]
 
     def _prune(self, now: float) -> None:
@@ -104,6 +106,7 @@ class IndicoTokenVerifier(TokenVerifier):
             del self._cache[key]
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        """Return the caller's identity, or None if Indico refuses the token."""
         key = hashlib.sha256(token.encode()).hexdigest()
         now = self._clock()
         self._prune(now)

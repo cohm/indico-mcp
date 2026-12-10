@@ -47,6 +47,7 @@ class Config:
     """The Indico instances configured through INDICO_* environment variables."""
 
     def __init__(self) -> None:
+        """Read the configuration from the environment."""
         self._instances: dict[str, InstanceConfig] = {}
         self._default: str = ""
         self._load()
@@ -105,6 +106,7 @@ class Config:
             self._default = "default"
 
     def get(self, name: str | None = None) -> InstanceConfig:
+        """Return the named instance, or the default one if ``name`` is None."""
         key = name or self._default
         if key not in self._instances:
             available = ", ".join(self._instances)
@@ -117,8 +119,10 @@ class Config:
 
     @property
     def instance_names(self) -> list[str]:
+        """Names of all configured instances."""
         return list(self._instances)
 
     @property
     def default_name(self) -> str:
+        """Name of the instance used when a tool is given none."""
         return self._default

@@ -85,6 +85,7 @@ class IndicoError(Exception):
     """Raised when the Indico API returns an error."""
 
     def __init__(self, message: str, status_code: int | None = None) -> None:
+        """Record the message and, if there was one, Indico's HTTP status."""
         super().__init__(message)
         self.status_code = status_code
 
@@ -101,6 +102,7 @@ class FileTooLargeError(IndicoError):
     def __init__(
         self, message: str, *, filename: str, content_type: str, size: int
     ) -> None:
+        """Record the refused file's metadata alongside the message."""
         super().__init__(message)
         self.filename = filename
         self.content_type = content_type
@@ -117,7 +119,8 @@ class IndicoClient:
         *,
         credential_hint: str | None = None,
     ) -> None:
-        """
+        """Create a client for ``instance``.
+
         token_provider: called on every request to get the bearer token. When
         omitted, the instance's configured token is used. The HTTP transport
         passes a provider that returns the calling user's own token, so one
@@ -148,6 +151,7 @@ class IndicoClient:
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     async def aclose(self) -> None:
+        """Close the underlying HTTP connection pool."""
         await self._http.aclose()
 
     def _raise_for_indico_error(
@@ -247,8 +251,7 @@ class IndicoClient:
             )
 
     async def export(self, resource: str, **params: _ParamValue) -> dict[str, Any]:
-        """
-        GET /export/{resource}.json
+        """GET /export/{resource}.json.
 
         resource examples: "categ/269", "event/9531", "event/search/OKC"
         Requires 'legacy_api' scope on the Bearer token.
@@ -269,9 +272,7 @@ class IndicoClient:
         return body
 
     async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
-        """
-        GET /api/{path}
-        """
+        """GET /api/{path}."""
         clean_params = {k: v for k, v in params.items() if v is not None}
         url = f"{self._base_url}/api/{path.lstrip('/')}"
         try:
@@ -310,8 +311,7 @@ class IndicoClient:
         return body
 
     async def get(self, path: str, **params: _ParamValue) -> dict[str, Any]:
-        """
-        GET {base_url}/{path}  (arbitrary path, no prefix added)
+        """GET {base_url}/{path}, an arbitrary path with no prefix added.
 
         Used for internal Indico web endpoints such as /category/search that are
         not under /api/ or /export/.

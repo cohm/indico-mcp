@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christian Ohm. MIT License — see LICENSE file.
 """
-Indico MCP Server
+Indico MCP Server.
 
 Tools:
   list_instances             — list configured instances and the default
@@ -172,6 +172,7 @@ def _credential_hint(instance: InstanceConfig) -> str:
 
 @asynccontextmanager
 async def lifespan(server: FastMCP) -> AsyncIterator[None]:  # noqa: ARG001  # pylint: disable=unused-argument
+    """Build one IndicoClient per configured instance for the server's lifetime."""
     global _config, _clients
     _config = Config()
     token_provider = _caller_token if _bearer_auth else None
@@ -353,6 +354,7 @@ app = FastMCP(
 
 @app.custom_route("/healthz", methods=["GET"])
 async def healthz(request: Request) -> PlainTextResponse:  # noqa: ARG001  # pylint: disable=unused-argument
+    """Answer liveness probes without authentication."""
     return PlainTextResponse("ok")
 
 
@@ -1339,7 +1341,7 @@ async def get_attachment_content(
 
 
 def _mime_type(content_type: str) -> str:
-    """A Content-Type header without its parameters (e.g. charset)."""
+    """Return a Content-Type header without its parameters (e.g. charset)."""
     return content_type.split(";", maxsplit=1)[0].strip() or "application/octet-stream"
 
 
@@ -1904,6 +1906,7 @@ _apply_mode()
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run the server: the `indico-mcp` command-line entry point."""
     parser = argparse.ArgumentParser(
         prog="indico-mcp", description=__doc__.split("\n\n", maxsplit=1)[0]
     )
