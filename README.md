@@ -18,7 +18,7 @@ Works with any Indico instance — configure multiple instances simultaneously a
 | `get_event_contributions` | Paginated contributions (`items` + `pagination`): speakers, abstract, duration, track, session |
 | `get_event_sessions` | Session structure with nested contributions (full agenda view) |
 | `search_events_by_keyword` | Full-text search across events |
-| `list_category_info` | Category name, description, and direct subcategories with names |
+| `list_category_info` | Category name, parent ID, and direct subcategories with names |
 | `list_event_attachments` | Paginated attachments (`items` + `pagination`) for an event or contribution |
 | `download_attachment` | Download an attachment file to disk given its download URL |
 | `list_room_locations` | List known room booking sites for this instance |

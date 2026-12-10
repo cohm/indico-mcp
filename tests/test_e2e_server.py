@@ -10,6 +10,7 @@ import os
 
 import pytest
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from indico_mcp import server
 
@@ -70,3 +71,7 @@ class TestListCategoryInfoOnIndico:
         assert info["id"] == 0
         assert "parent_id" not in info
         assert info["subcategories"]
+
+    async def test_missing_category_is_an_error(self, mcp):
+        with pytest.raises(ToolError, match="Category 99999999 not found"):
+            await mcp.call_tool("list_category_info", {"category_id": 99999999})

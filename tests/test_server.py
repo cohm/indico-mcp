@@ -222,15 +222,32 @@ async def test_list_category_info_uses_category_info_endpoint(http_client):
 
 
 @respx.mock
-@pytest.mark.parametrize("status", [403, 404, 405])
-async def test_list_category_info_falls_back_to_export(http_client, status):
-    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(status))
+async def test_list_category_info_falls_back_to_export_on_405(http_client):
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
     respx.get(f"{BASE}/export/categ/6725.json").mock(return_value=export_result([]))
 
     info = await server.list_category_info(6725)
 
     assert info["id"] == 6725
     assert "not available" in info["note"]
+
+
+@respx.mock
+async def test_list_category_info_missing_category_is_an_error(http_client):
+    # On Indico 3.3 the route exists, so a 404 means the category does not.
+    respx.get(f"{BASE}/category/99999999/info").mock(return_value=httpx.Response(404))
+    with pytest.raises(ValueError, match="Category 99999999 not found; use search_categories"):
+        await server.list_category_info(99999999)
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+async def test_list_category_info_refusal_is_an_error(http_client):
+    # The export fallback would report a protected category as empty.
+    respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(403))
+    with pytest.raises(ValueError, match="Category 6733 is protected or the token lacks access"):
+        await server.list_category_info(6733)
+    assert len(respx.calls) == 1
 
 
 @respx.mock
@@ -242,3 +259,13 @@ async def test_list_category_info_login_page_is_an_error(http_client):
     ))
     with pytest.raises(ValueError):
         await server.list_category_info(6733)
+
+
+@respx.mock
+async def test_search_events_by_keyword_refused_twice_is_an_error(http_client):
+    # A refusal on both endpoints must not come back as an empty result.
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(403))
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(return_value=httpx.Response(403))
+    with pytest.raises(ValueError) as exc:
+        await server.search_events_by_keyword("higgs")
+    assert exc.value.__cause__.status_code == 403

@@ -226,11 +226,12 @@ def _instance_field() -> Any:
     )
 
 
-# HTTP statuses on which a tool treats a non-export endpoint as unavailable and
-# falls back to the export API: 404/405 when the route does not exist (or does
-# not accept GET) on this Indico version, and 403 when a bearer token lacks the
-# read:everything scope those routes require (e.g. a Classic API-only token),
-# which the export API does not need.
+# HTTP statuses on which search_events_by_keyword treats the search API as
+# unavailable and falls back to the export API: 404/405 when the route does not
+# exist (or does not accept GET) on this Indico version, and 403 when a bearer
+# token lacks the read:everything scope that route requires (e.g. a Classic
+# API-only token), which the export API does not need. The export title search
+# returns only events the token can see, so a 403 never leaks data there.
 _FALLBACK_STATUSES = frozenset({403, 404, 405})
 
 
@@ -677,9 +678,20 @@ async def list_category_info(
             ] or None,
         }.items() if v is not None}
     except IndicoError as e:
-        if e.status_code not in _FALLBACK_STATUSES:
+        # The route exists on Indico 3.x, so a 404 means the category does not, and a
+        # 403 is a refusal; the export fallback would report either as an empty category.
+        if e.status_code == 404:
+            raise ValueError(
+                f"Category {category_id} not found; use search_categories to find the ID."
+            ) from e
+        if e.status_code == 403:
+            raise ValueError(
+                f"Category {category_id} is protected or the token lacks access "
+                "(category info needs a token with the read:everything scope)."
+            ) from e
+        if e.status_code != 405:
             raise ValueError(str(e)) from e
-        # Category info endpoint not available on this instance or to this token, fall through to export
+        # 405: category info endpoint not available on this instance, fall through to export
 
     # Fallback: infer from a minimal export call
     try:
