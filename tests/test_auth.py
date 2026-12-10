@@ -1,4 +1,5 @@
 import logging
+import re
 
 import httpx
 import pytest
@@ -137,7 +138,9 @@ async def test_redirect_is_not_followed_and_names_its_target(verifier):
     respx.get(USER_URL).mock(
         return_value=httpx.Response(302, headers={"location": "https://login.example/"})
     )
-    with pytest.raises(IndicoUnavailableError, match="https://login.example/"):
+    with pytest.raises(
+        IndicoUnavailableError, match=re.escape("https://login.example/")
+    ):
         await verifier.verify_token("tok")
 
 

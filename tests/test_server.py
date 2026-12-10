@@ -25,7 +25,7 @@ class FakeClient:
 
 def use_fake(monkeypatch, response):
     fake = FakeClient(response)
-    monkeypatch.setattr(server, "_client", lambda instance: fake)
+    monkeypatch.setattr(server, "_client", lambda _instance: fake)
     return fake
 
 
@@ -197,7 +197,7 @@ BASE = "https://indico.example"
 async def http_client(monkeypatch):
     """A real IndicoClient (requests intercepted by respx) used by the tools."""
     client = IndicoClient(InstanceConfig(name="default", base_url=BASE, token=None))
-    monkeypatch.setattr(server, "_client", lambda instance: client)
+    monkeypatch.setattr(server, "_client", lambda _instance: client)
     yield client
     await client.aclose()
 
@@ -217,7 +217,8 @@ def raw_event(event_id, title, category_id):
 
 
 @respx.mock
-async def test_find_events_by_title_uses_title_search_then_event_export(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_uses_title_search_then_event_export():
     search = respx.get(f"{BASE}/export/event/search/ICHEP%202024.json").mock(
         return_value=export_result(
             [
@@ -250,7 +251,8 @@ async def test_find_events_by_title_uses_title_search_then_event_export(http_cli
 
 
 @respx.mock
-async def test_find_events_by_title_applies_dates_via_event_export(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_applies_dates_via_event_export():
     # The title search ignores from/to, so it fetches a wider batch and the
     # event export (which honours from/to) drops events outside the range.
     search = respx.get(f"{BASE}/export/event/search/ICHEP.json").mock(
@@ -279,7 +281,8 @@ async def test_find_events_by_title_applies_dates_via_event_export(http_client):
 
 
 @respx.mock
-async def test_find_events_by_title_no_matches(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_no_matches():
     respx.get(f"{BASE}/export/event/search/nothing.json").mock(
         return_value=export_result([])
     )
@@ -288,7 +291,8 @@ async def test_find_events_by_title_no_matches(http_client):
 
 
 @respx.mock
-async def test_search_events_by_keyword_uses_search_api_pages(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_uses_search_api_pages():
     def search_page(request):
         page = request.url.params.get("page")
         hits = {
@@ -317,7 +321,8 @@ async def test_search_events_by_keyword_uses_search_api_pages(http_client):
 
 @respx.mock
 @pytest.mark.parametrize("status", [403, 404, 405])
-async def test_search_events_by_keyword_falls_back_to_title_search(http_client, status):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_falls_back_to_title_search(status):
     # 404/405: no search API on this instance; 403: the token lacks the
     # read:everything scope (e.g. a Classic API-only token).
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
@@ -333,16 +338,18 @@ async def test_search_events_by_keyword_falls_back_to_title_search(http_client, 
 
 @respx.mock
 @pytest.mark.parametrize("status", [401, 500])
-async def test_search_events_by_keyword_other_errors_are_raised(http_client, status):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_other_errors_are_raised(status):
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
         await server.search_events_by_keyword("higgs")
     # Assert on the status, not the client's wording of the message.
     assert exc.value.__cause__.status_code == status
 
 
 @respx.mock
-async def test_list_category_info_uses_category_info_endpoint(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_uses_category_info_endpoint():
     respx.get(f"{BASE}/category/6725/info").mock(
         return_value=httpx.Response(
             200,
@@ -370,7 +377,8 @@ async def test_list_category_info_uses_category_info_endpoint(http_client):
 
 
 @respx.mock
-async def test_list_category_info_falls_back_to_export_on_405(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_falls_back_to_export_on_405():
     respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
     respx.get(f"{BASE}/export/categ/6725.json").mock(return_value=export_result([]))
 
@@ -381,7 +389,8 @@ async def test_list_category_info_falls_back_to_export_on_405(http_client):
 
 
 @respx.mock
-async def test_list_category_info_missing_category_is_an_error(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_missing_category_is_an_error():
     # On Indico 3.3 the route exists, so a 404 means the category does not.
     respx.get(f"{BASE}/category/99999999/info").mock(return_value=httpx.Response(404))
     with pytest.raises(
@@ -392,7 +401,8 @@ async def test_list_category_info_missing_category_is_an_error(http_client):
 
 
 @respx.mock
-async def test_list_category_info_refusal_is_an_error(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_refusal_is_an_error():
     # The export fallback would report a protected category as empty.
     respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(403))
     with pytest.raises(
@@ -403,7 +413,8 @@ async def test_list_category_info_refusal_is_an_error(http_client):
 
 
 @respx.mock
-async def test_list_category_info_login_page_is_an_error(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_login_page_is_an_error():
     # A protected category redirects anonymous users to the login page; the
     # export fallback would hide that, so it is surfaced instead.
     respx.get(f"{BASE}/category/6733/info").mock(
@@ -413,24 +424,26 @@ async def test_list_category_info_login_page_is_an_error(http_client):
             headers={"content-type": "text/html"},
         )
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="HTML"):
         await server.list_category_info(6733)
 
 
 @respx.mock
-async def test_search_events_by_keyword_refused_twice_is_an_error(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_refused_twice_is_an_error():
     # A refusal on both endpoints must not come back as an empty result.
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(403))
     respx.get(f"{BASE}/export/event/search/higgs.json").mock(
         return_value=httpx.Response(403)
     )
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
         await server.search_events_by_keyword("higgs")
     assert exc.value.__cause__.status_code == 403
 
 
 @respx.mock
-async def test_find_events_by_title_announces_full_date_window(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_announces_full_date_window():
     # 100 title matches fill the window, so older matches in range may be missing.
     respx.get(f"{BASE}/export/event/search/meeting.json").mock(
         return_value=export_result(
@@ -451,7 +464,8 @@ async def test_find_events_by_title_announces_full_date_window(http_client):
 
 
 @respx.mock
-async def test_search_events_by_keyword_page_cap(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_page_cap():
     # Pages here hold a single hit and the server claims 1000 pages; paging stops
     # at the hard cap and says so.
     search = respx.get(f"{BASE}/search/api/search").mock(
@@ -476,10 +490,11 @@ async def test_search_events_by_keyword_page_cap(http_client):
 
 
 @respx.mock
-async def test_search_events_by_keyword_pages_needed_for_limit(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_pages_needed_for_limit():
     # With 10 hits per page, limit=15 needs ceil(15 / 10) = 2 pages.
     search = respx.get(f"{BASE}/search/api/search").mock(
-        side_effect=lambda request: httpx.Response(
+        side_effect=lambda _request: httpx.Response(
             200,
             json={"pages": 50, "results": [{"event_id": 1}] * 10},
         )
@@ -494,7 +509,8 @@ async def test_search_events_by_keyword_pages_needed_for_limit(http_client):
 
 
 @respx.mock
-async def test_search_events_by_keyword_empty_pages_stop_at_cap(http_client):
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_empty_pages_stop_at_cap():
     search = respx.get(f"{BASE}/search/api/search").mock(
         return_value=httpx.Response(200, json={"pages": 1000, "results": []})
     )

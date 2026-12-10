@@ -58,10 +58,10 @@ def raw_event(monkeypatch):
     }
 
     class Client:
-        async def export(self, resource, **params):
+        async def export(self, _resource, **_params):
             return {"results": [event]}
 
-    monkeypatch.setattr(server, "_client", lambda instance: Client())
+    monkeypatch.setattr(server, "_client", lambda _instance: Client())
     return event
 
 
@@ -76,7 +76,8 @@ def assert_no_notes(value):
 
 
 @pytest.mark.asyncio
-async def test_minutes_reach_detailed_tools_by_default(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_minutes_reach_detailed_tools_by_default():
     details = await server.get_event_details(1)
     assert details["note"] == NORMALIZED_EVENT_NOTE
     assert details["contributions"][0]["note"] == CONTRIBUTION_NOTE
@@ -115,7 +116,8 @@ async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(
 
 
 @pytest.mark.asyncio
-async def test_category_contributions_are_compact_unless_notes_requested(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_category_contributions_are_compact_unless_notes_requested():
     compact = await server.get_category_contributions(1)
     assert_no_notes(compact)
     assert compact[0]["event_id"] == "1"
@@ -127,7 +129,8 @@ async def test_category_contributions_are_compact_unless_notes_requested(raw_eve
 
 
 @pytest.mark.asyncio
-async def test_compact_event_search_still_omits_notes(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_compact_event_search_still_omits_notes():
     assert_no_notes(await server.search_category_events(1))
 
 

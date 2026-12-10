@@ -14,7 +14,7 @@ from indico_mcp.models import (
 
 
 @pytest.mark.parametrize(
-    "value, expected",
+    ("value", "expected"),
     [
         (None, None),
         ("2026-01-02", "2026-01-02"),
@@ -32,7 +32,7 @@ def test_date_str(value, expected):
 
 
 @pytest.mark.parametrize(
-    "person, expected",
+    ("person", "expected"),
     [
         ({"fullName": "Doe, Jane", "first_name": "Ignored"}, "Doe, Jane"),
         ({"first_name": "Jane", "last_name": "Doe"}, "Jane Doe"),
@@ -212,7 +212,7 @@ def test_normalize_reservation():
 
 
 @pytest.mark.parametrize(
-    "response, expected",
+    ("response", "expected"),
     [
         ({"results": [{"id": 1}]}, [{"id": 1}]),
         ({"result": [{"id": 1}]}, [{"id": 1}]),

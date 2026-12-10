@@ -121,7 +121,7 @@ async def test_download_filename_falls_back_to_url(client):
 
 @respx.mock
 @pytest.mark.parametrize(
-    "header_name, expected",
+    ("header_name", "expected"),
     [
         ("../../etc/passwd", "passwd"),
         ("/tmp/evil.sh", "evil.sh"),
@@ -271,7 +271,7 @@ async def test_token_provider_is_consulted_on_every_request():
 
 @respx.mock
 @pytest.mark.parametrize(
-    "method,path,url",
+    ("method", "path", "url"),
     [
         ("api", "categories/1/", f"{BASE}/api/categories/1/"),
         ("get", "category/search", f"{BASE}/category/search"),
@@ -392,7 +392,7 @@ REQUEST_PATHS = [
 
 
 @respx.mock
-@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+@pytest.mark.parametrize(("method", "url", "call"), REQUEST_PATHS)
 async def test_every_path_reports_an_oauth_error_page(client, method, url, call):
     respx.route(method=method, url=url).mock(
         return_value=_oauth_error_page(
@@ -427,7 +427,7 @@ async def test_json_insufficient_scope_names_the_classic_api_token_type(client, 
 
 
 @respx.mock
-@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+@pytest.mark.parametrize(("method", "url", "call"), REQUEST_PATHS)
 async def test_every_path_reports_a_json_invalid_token(client, method, url, call):
     respx.route(method=method, url=url).mock(
         return_value=_oauth_error_json(
@@ -455,7 +455,7 @@ async def test_json_error_message_without_oauth_code_is_surfaced(client):
     respx.get(f"{BASE}/api/search/").mock(
         return_value=httpx.Response(422, json={"message": "Invalid query"})
     )
-    with pytest.raises(IndicoError, match="HTTP 422.*Invalid query") as exc:
+    with pytest.raises(IndicoError, match=r"HTTP 422.*Invalid query") as exc:
         await client.api("search/")
     assert exc.value.status_code == 422
 
@@ -481,7 +481,7 @@ async def test_api_endpoint_absent_says_rest_may_be_disabled(client, status):
 
 
 @respx.mock
-@pytest.mark.parametrize("method, url, call", REQUEST_PATHS)
+@pytest.mark.parametrize(("method", "url", "call"), REQUEST_PATHS)
 async def test_every_path_says_when_no_token_is_configured(
     anon_client, method, url, call
 ):
@@ -523,7 +523,9 @@ async def test_credential_hint_replaces_the_default():
         )
     )
     try:
-        with pytest.raises(IndicoError, match="expired. Re-link your Indico account.$"):
+        with pytest.raises(
+            IndicoError, match=r"expired\. Re-link your Indico account\.$"
+        ):
             await c.export("event/1")
     finally:
         await c.aclose()
