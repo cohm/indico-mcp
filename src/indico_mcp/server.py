@@ -49,7 +49,7 @@ from datetime import date as date_
 from datetime import datetime as datetime_
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
@@ -60,7 +60,6 @@ from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
 from mcp.types import TextContent
 from pydantic import Field
-from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
@@ -77,6 +76,9 @@ from .models import (
     normalize_room,
     normalize_session,
 )
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
 
 load_dotenv()
 
