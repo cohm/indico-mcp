@@ -1,0 +1,137 @@
+---
+icon: lucide/life-buoy
+---
+
+# Troubleshooting
+
+## Run `whoami` first
+
+When a call fails or returns less than you expected, ask the agent to run
+[`whoami`](tools.md#whoami). It costs one or two small requests and answers the
+questions behind most failures: which instance, whose token, where the token
+came from, and whether the export API accepts it. A token created with only the
+"Everything" scopes, for example, gives something like this:
+
+```json
+{
+  "instance": "default",
+  "base_url": "https://indico.cern.ch",
+  "token_source": "environment",
+  "user_id": "123456",
+  "name": "Ada Lovelace",
+  "export_api": "insufficient_scope",
+  "next_step": "The token lacks the 'read:legacy_api' scope every read needs: use a 'Classic API' token. Set INDICO_TOKEN to a 'Classic API' token created at https://indico.cern.ch/user/tokens/."
+}
+```
+
+- `token_source: none` while you expected a token: the variable is not set in
+  the server's environment, or the client is still running an old server
+  process. Restart the MCP client after editing `.env`.
+- `name` and `email` missing with a token in use: the token may not read
+  `/api/user/` (it lacks `read:user` and `read:everything`). That alone is
+  harmless over stdio.
+- `export_api` other than `ok`: follow `next_step`.
+
+## Error categories
+
+A failed tool call is an MCP tool error (`isError: true`) whose text starts with
+a category in brackets and goes on to say what to do next:
+
+```text
+[not_found] Event 1 not found or not accessible. Check the ID with find_events_by_title or search_category_events.
+```
+
+The categories are stable, so clients, gateway audits and log queries can count
+failures by category without parsing the prose. The same category appears as
+`error_category` on the server's `tool.call` log line in HTTP mode.
+
+| Category               | Meaning                                                             | What to do                                                                                           |
+| ---------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `not_found`            | The ID, name or endpoint does not exist on this instance            | Check the ID (`search_categories`, `find_events_by_title`); for an `/api/` endpoint, see below       |
+| `invalid_argument`     | The arguments passed the schema but cannot be served as given       | Read the message and change the arguments; do not repeat unchanged                                   |
+| `auth_required`        | The content needs a token and none was sent                         | Configure a token (stdio) or send one (HTTP)                                                         |
+| `token_rejected`       | Indico refused the token: invalid, expired or revoked               | Create a new token, or re-link the account at your gateway                                           |
+| `insufficient_scope`   | The token is valid but lacks the scope the request needs            | Add the scope named in the message, usually `read:legacy_api`; see [Tokens](configuration.md#tokens) |
+| `forbidden`            | Indico refused the token's owner access to this content             | Ask the content's owner for access, or check the token's scopes; repeating will not help             |
+| `upstream_unavailable` | Indico could not be reached or failed (network error, 5xx)          | Retry after a few seconds                                                                            |
+| `rate_limited`         | Indico answered 429, or this server's concurrency limit was reached | Retry after a pause (the message gives Indico's `Retry-After` when there is one)                     |
+| `too_large`            | A record or file is over a size limit                               | Use paging, or open the file's URL in a browser                                                      |
+| `upstream_error`       | Indico answered in a way none of the above describes                | Read the message; report it if it persists                                                           |
+
+`upstream_unavailable` and `rate_limited` are transient. For the four
+token-related categories, run `whoami` before anything else.
+
+In HTTP mode some failures happen before any tool runs and are HTTP statuses,
+not tool errors: 401 for a missing or refused token and 503 when Indico cannot
+be reached for the token check. See
+[Bearer verification](http-deployment.md#bearer-verification).
+
+## Common Indico pitfalls
+
+### `insufficient_scope` on every call
+
+The token has no `read:legacy_api` scope. This is almost always a token created
+with only the **Everything** scopes, which sound broader but are refused by
+Indico's export API, which nearly every tool uses. Create a token with **Classic
+API (read only)** ticked. `whoami` shows `export_api: insufficient_scope` in
+this case.
+
+### "REST API is disabled" or `not_found` from an `/api/` endpoint
+
+Some tools call Indico web or REST endpoints (`/category/<id>/info`,
+`/search/api/search`, `/category/search`) that an older Indico or a locked-down
+instance may not offer. A 404 or 405 from `/api/` comes back as `[not_found]`
+with "The endpoint is absent on this Indico version, or its REST API is
+disabled." The export API keeps working: `browse_category` finds subcategories
+from event metadata, `search_events_by_keyword` falls back to the export title
+search, and `list_category_info` falls back to the export when the info endpoint
+answers 405.
+
+### Protected categories and events
+
+`search_categories` marks protected categories with `is_protected: true`. Their
+events, and protected events elsewhere, are only visible to a token whose owner
+may see them:
+
+- With no token, Indico answers 401 or 403, or sends its login page instead of
+  JSON, and the tool reports `[auth_required]`.
+- With a token whose owner lacks access, the tool reports `[forbidden]`, or
+  `[not_found]` when the export simply leaves the event out ("not found or not
+  accessible").
+- Protected categories on the web endpoints (`search_categories`,
+  `list_category_info`) and protected attachments also need `read:everything` on
+  the token.
+
+### Legacy contribution IDs
+
+Contribution IDs are numbered within their event. Events imported from old
+Indico versions can have string IDs such as `s5t3` instead of numbers. Pass a
+contribution ID to `list_event_attachments` exactly as a listing returned it,
+string or number. In `get_category_contributions` results, which span events,
+identify a contribution by `event_id` and `id` together.
+
+### Room tools find nothing
+
+Room locations are Indico's room booking site names and must match exactly; the
+API cannot list them. Room discovery reads reservation history, which needs a
+token with `read:legacy_api` that may see the site's bookings; without one the
+room tools fail with `[auth_required]`. See [Rooms](configuration.md#rooms).
+
+If `discover_rooms` ran while every location failed, it still writes an empty
+catalogue, and `list_room_locations` then returns an empty list. Delete
+`~/.indico_mcp/<instance>_rooms.json` (or the file under
+`INDICO_ROOMS_CACHE_DIR`) and run it again with a working token.
+
+### HTTP mode refuses to start
+
+- "unset INDICO_TOKEN": a token is set in the environment or in a `.env` file in
+  the working directory. HTTP mode uses each caller's token only.
+- "serves exactly one Indico instance": `INDICO_INSTANCES` lists more than one.
+  Run one server per instance.
+
+### Every HTTP request gets 503
+
+The token check at `<base_url>/api/user/` cannot reach Indico, or Indico answers
+with a redirect or something other than JSON. Check `INDICO_BASE_URL` (scheme,
+host, no extra path) and the pod's egress to Indico. The 503 body and the server
+log name the cause.
