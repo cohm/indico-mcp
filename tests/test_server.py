@@ -231,7 +231,7 @@ async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_TOKEN", "indp_mine")
     url = "https://indico.example/event/1/attachments/2/3/slides.pdf"
-    route = respx.get(url).mock(
+    route = respx.get("https://indico.example/export/event/1/material/2/3.bin").mock(
         return_value=httpx.Response(
             200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}
         )
