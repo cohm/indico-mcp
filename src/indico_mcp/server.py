@@ -16,6 +16,7 @@ Tools:
   list_category_info         — metadata about a category, with subcategory names
   list_event_attachments     — list file attachments for an event or contribution
   download_attachment        — download an attachment file to disk
+  get_attachment_content     — return an attachment's content inline (HTTP mode or --read-only)
   search_rooms               — find rooms by name and get their IDs (needed for book_room)
   list_room_locations        — list known room booking sites for this instance
   discover_rooms             — scan reservation history to build a local room catalogue
@@ -50,14 +51,20 @@ from typing import Annotated, Any
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.transforms import ToolTransform
+from fastmcp.tools import ToolResult
+from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
+from fastmcp.utilities.types import File
+from mcp.types import TextContent
 from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
-from .client import IndicoClient, IndicoError
+from .client import FileTooLargeError, IndicoClient, IndicoError
 from .config import Config
 from .models import (
+    AttachmentContent,
     extract_results,
     normalize_attachment,
     normalize_contribution,
@@ -79,6 +86,32 @@ _clients: dict[str, IndicoClient] = {}
 # True when serving over HTTP, where each request authenticates with the
 # caller's own Indico token instead of a token from the environment.
 _bearer_auth: bool = False
+# True under --read-only, which hides the tools that change state anywhere:
+# in Indico (book_room) or on the local disk (download_attachment, discover_rooms).
+_read_only: bool = False
+
+# Tool tags that decide which tools a transport exposes.
+# Tools that write to the server's filesystem. Fine for a local stdio server,
+# but on a shared HTTP server the files land where the caller can't reach them
+# and, for download_attachment(save_to=...), at any path the caller names.
+LOCAL_FILES_TAG = "local-files"
+# Tools offered whenever the local-files tools are hidden (HTTP mode or
+# --read-only): they return content inline and write nothing to disk.
+INLINE_FILES_TAG = "inline-files"
+# Tools that change state in Indico; hidden by --read-only.
+WRITE_TAG = "write"
+
+# get_attachment_content returns the file in the MCP response (base64), where
+# it lands in the model's context, so it is capped far below
+# download_attachment's 100 MB on-disk limit (AF guide B1).
+HTTP_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+
+# Identity is the caller's own token over HTTP, so book_room does not offer
+# booked_for there (AF guide U6). Hiding it with a transform keeps one
+# book_room implementation for both transports.
+_HTTP_TOOL_TRANSFORM = ToolTransform({
+    "book_room": ToolTransformConfig(arguments={"booked_for": ArgTransformConfig(hide=True)}),
+})
 
 
 def _caller_token() -> str:
@@ -108,10 +141,9 @@ async def lifespan(server: FastMCP):  # noqa: ARG001
     _clients.clear()
 
 
-app = FastMCP(
-    "indico",
-    instructions="""
-Tools for browsing Indico meeting agendas, searching events, and extracting
+# The server instructions are assembled from these sections so that they only
+# name tools the caller can see: HTTP mode and --read-only each hide some.
+_INSTRUCTIONS_GENERAL = """Tools for browsing Indico meeting agendas, searching events, and extracting
 contribution and session details across one or more configured Indico instances.
 Use the `instance` parameter to select between them.
 
@@ -176,38 +208,91 @@ deployment.
 - **Single event agenda:** get_event_details or get_event_sessions
 - For very large outputs, prefer small chunks using `limit` + `offset` where available.
 
-## Downloading files
+"""
+
+_INSTRUCTIONS_FILES_HEADER = """## Downloading files
 
 - **List attachments:** list_event_attachments — shows all files (slides, papers, minutes)
   attached to an event or contribution, with download URLs and metadata.
-- **Download a file:** download_attachment — downloads a file given its download_url
-  (from list_event_attachments) and saves it locally.
+"""
 
-## Room booking
+_INSTRUCTIONS_FILES_LOCAL = """- **Download a file:** download_attachment — downloads a file given its download_url
+  (from list_event_attachments) and saves it locally.
+"""
+
+_INSTRUCTIONS_FILES_INLINE = """- **Read a file:** get_attachment_content — returns a file given its download_url
+  (from list_event_attachments) inline, up to 2 MB. A larger file comes back as its
+  metadata and URL only; give the user the URL to open it in their browser.
+"""
+
+_INSTRUCTIONS_ROOMS_HEADER = """## Room booking
 
 - **"What rooms are available on day X from Y to Z?"** — call find_available_rooms.
   The `location` parameter is the site name configured in Indico's room booking module.
   Omit `name_filter` to see all rooms at that location.
-- **Find a room by name** — call search_rooms. If a rooms cache exists (built by
-  discover_rooms), `location` can be omitted and all locations are searched at once.
-- **Browse existing reservations:** get_room_reservations
-- **Book a room:** book_room — requires a token with the 'Classic API (read and write)'
-  scope. Bookings must start and end on the same day. Some instances require the
-  `booked_for` username to be provided explicitly.
+"""
 
+_INSTRUCTIONS_ROOMS_SEARCH_LOCAL = """- **Find a room by name** — call search_rooms. If a rooms cache exists (built by
+  discover_rooms), `location` can be omitted and all locations are searched at once.
+"""
+
+_INSTRUCTIONS_ROOMS_SEARCH = """- **Find a room by name** — call search_rooms with the `location` it is in.
+"""
+
+_INSTRUCTIONS_ROOMS_RESERVATIONS = """- **Browse existing reservations:** get_room_reservations
+"""
+
+_INSTRUCTIONS_ROOMS_BOOK = """- **Book a room:** book_room — requires a token with the 'Classic API (read and write)'
+  scope. Bookings must start and end on the same day.
+"""
+
+_INSTRUCTIONS_ROOMS_BOOKED_FOR = """  Some instances require the `booked_for` username to be provided explicitly.
+"""
+
+_INSTRUCTIONS_LOCATIONS_HEADER = """
 ## Room location names
 
 The `location` parameter (e.g. "AlbaNova", "Albano Building 3") must match a site
 name configured in Indico's room booking module exactly. If you don't know the names:
 
-1. Call list_room_locations — if a rooms cache exists it returns all known locations.
+"""
+
+_INSTRUCTIONS_LOCATIONS_LOCAL = """1. Call list_room_locations — if a rooms cache exists it returns all known locations.
 2. Call discover_rooms — scans reservation history across configured locations and
    saves a local catalogue (~/.indico_mcp/{instance}_rooms.json). Offer to run this
    whenever a room operation is requested and no cache file exists.
 3. If discover_rooms finds nothing, ask the user: "What is the exact site/location
    name for this room in the Indico room booking interface?" and save the answer to
    memory so it doesn't need to be asked again.
-""",
+"""
+
+_INSTRUCTIONS_LOCATIONS = """1. Call list_room_locations — it returns the locations configured for this server.
+2. If it returns none, ask the user: "What is the exact site/location name for this
+   room in the Indico room booking interface?" and pass that as `location`.
+"""
+
+
+def _instructions(*, http: bool, read_only: bool) -> str:
+    """Server instructions naming only the tools this configuration exposes."""
+    local_files = not http and not read_only
+    parts = [_INSTRUCTIONS_GENERAL, _INSTRUCTIONS_FILES_HEADER]
+    parts.append(_INSTRUCTIONS_FILES_LOCAL if local_files else _INSTRUCTIONS_FILES_INLINE)
+    parts += ["\n", _INSTRUCTIONS_ROOMS_HEADER]
+    parts.append(_INSTRUCTIONS_ROOMS_SEARCH_LOCAL if local_files else _INSTRUCTIONS_ROOMS_SEARCH)
+    parts.append(_INSTRUCTIONS_ROOMS_RESERVATIONS)
+    if not read_only:
+        parts.append(_INSTRUCTIONS_ROOMS_BOOK)
+        # booked_for is not offered over HTTP (identity is the caller's token).
+        if not http:
+            parts.append(_INSTRUCTIONS_ROOMS_BOOKED_FOR)
+    parts += [_INSTRUCTIONS_LOCATIONS_HEADER,
+              _INSTRUCTIONS_LOCATIONS_LOCAL if local_files else _INSTRUCTIONS_LOCATIONS]
+    return "".join(parts)
+
+
+app = FastMCP(
+    "indico",
+    instructions=_instructions(http=False, read_only=False),
     lifespan=lifespan,
 )
 
@@ -217,15 +302,20 @@ async def healthz(request: Request) -> PlainTextResponse:  # noqa: ARG001
     return PlainTextResponse("ok")
 
 
-def configure_http_auth(config: Config, cache_ttl_seconds: float = 60.0) -> None:
+def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None:
     """
     Require every HTTP request to carry the caller's own Indico token.
 
     Serving exactly one instance with no token in the environment is enforced:
     a caller's token is only valid at the instance that issued it, and an
     environment token would be handed to every caller.
+
+    Also swaps the tools that write to the server's filesystem for their
+    HTTP-safe counterparts.
     """
     global _bearer_auth
+    if _bearer_auth:
+        raise RuntimeError("HTTP mode is already configured")
     if len(config.instance_names) != 1:
         raise ValueError(
             "HTTP mode serves exactly one Indico instance; "
@@ -239,14 +329,34 @@ def configure_http_auth(config: Config, cache_ttl_seconds: float = 60.0) -> None
             "unset INDICO_TOKEN (or INDICO_<NAME>_TOKEN) so no shared token is served."
         )
     app.auth = IndicoTokenVerifier(instance.base_url, cache_ttl_seconds=cache_ttl_seconds)
+    app.add_transform(_HTTP_TOOL_TRANSFORM)
     _bearer_auth = True
+    _apply_mode()
 
 
-def reset_auth() -> None:
-    """Undo configure_http_auth (used by tests)."""
-    global _bearer_auth
-    app.auth = None
-    _bearer_auth = False
+def set_read_only(read_only: bool) -> None:
+    """Hide (or restore) the tools that change state in Indico or on local disk."""
+    global _read_only
+    _read_only = read_only
+    _apply_mode()
+
+
+def _local_files_enabled() -> bool:
+    return not _bearer_auth and not _read_only
+
+
+def _apply_mode() -> None:
+    """Expose the tools, and instructions, for the current transport and --read-only."""
+    for tag, enabled in (
+        (LOCAL_FILES_TAG, _local_files_enabled()),
+        (INLINE_FILES_TAG, not _local_files_enabled()),
+        (WRITE_TAG, not _read_only),
+    ):
+        if enabled:
+            app.enable(tags={tag})
+        else:
+            app.disable(tags={tag})
+    app.instructions = _instructions(http=_bearer_auth, read_only=_read_only)
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +375,10 @@ def _rooms_cache_path(instance_name: str) -> Path:
 
 
 def _load_rooms_cache(instance_name: str) -> dict | None:
+    # Over HTTP the catalogue file would be shared by every caller, so room
+    # tools work from configured locations and live lookups only.
+    if _bearer_auth:
+        return None
     path = _rooms_cache_path(instance_name)
     if not path.exists():
         return None
@@ -743,7 +857,7 @@ async def list_event_attachments(
     size, download_url, and the folder/contribution/event context it belongs to.
 
     Use this to discover what files (slides, papers, minutes, etc.) are attached to
-    an event or contribution before downloading them with download_attachment.
+    an event or contribution before fetching one by its download_url.
 
     Returns both `items` and pagination metadata so partial results are explicit.
     Use `has_more` / `next_offset` to retrieve additional pages.
@@ -813,7 +927,7 @@ async def list_event_attachments(
     }
 
 
-@app.tool()
+@app.tool(tags={LOCAL_FILES_TAG})
 async def download_attachment(
     download_url: Annotated[str, Field(description="The download_url from list_event_attachments output.")],
     save_to: Annotated[str | None, Field(
@@ -871,6 +985,63 @@ async def download_attachment(
     }
 
 
+@app.tool(tags={INLINE_FILES_TAG}, output_schema=AttachmentContent.model_json_schema())
+async def get_attachment_content(
+    download_url: Annotated[str, Field(description="The download_url from list_event_attachments output.")],
+    instance: Annotated[str | None, _instance_field()] = None,
+) -> ToolResult:
+    """
+    Fetch a file attachment from Indico and return its content directly.
+
+    Use list_event_attachments first to get the download_url for the file you want.
+    The file is returned as an embedded resource with its MIME type, alongside its
+    metadata (filename, content_type, size, url); nothing is written to disk.
+    Files over 2 MB are not returned inline: the result then carries only the
+    metadata, content_included=false, and a next_step with the URL for the user.
+
+    IMPORTANT — data sensitivity: the returned content is read by the LLM. If
+    list_event_attachments showed `is_protected: true` for this attachment, or if
+    the event appears to contain confidential material, confirm with the user
+    before calling this.
+    """
+    client = _client(instance)
+    try:
+        result = await client.download(download_url, max_size=HTTP_MAX_ATTACHMENT_BYTES)
+    except FileTooLargeError as e:
+        meta = AttachmentContent(
+            filename=e.filename,
+            content_type=_mime_type(e.content_type),
+            size=e.size,
+            url=download_url,
+            content_included=False,
+            next_step=(
+                f"The file is over the {HTTP_MAX_ATTACHMENT_BYTES}-byte inline limit, "
+                "so its content is not included. Give the user this URL "
+                f"to open in a browser signed in to Indico: {download_url}"
+            ),
+        )
+        return ToolResult(content=[TextContent(type="text", text=meta.model_dump_json())],
+                          structured_content=meta.model_dump(mode="json"))
+    except IndicoError as e:
+        raise ValueError(str(e)) from e
+    mime_type = _mime_type(result.content_type)
+    meta = AttachmentContent(
+        filename=result.filename,
+        content_type=mime_type,
+        size=result.size,
+        url=download_url,
+        content_included=True,
+    )
+    resource = File(data=result.content, name=result.filename).to_resource_content(mime_type=mime_type)
+    return ToolResult(content=[TextContent(type="text", text=meta.model_dump_json()), resource],
+                      structured_content=meta.model_dump(mode="json"))
+
+
+def _mime_type(content_type: str) -> str:
+    """A Content-Type header without its parameters (e.g. charset)."""
+    return content_type.split(";")[0].strip() or "application/octet-stream"
+
+
 # ---------------------------------------------------------------------------
 # Room booking tools
 # ---------------------------------------------------------------------------
@@ -883,14 +1054,15 @@ async def list_room_locations(
     """
     List all room booking locations (sites) known for this Indico instance.
 
-    Returns locations from the rooms cache (built by discover_rooms) if it exists,
-    otherwise returns the locations configured via INDICO_*_ROOM_LOCATIONS.
+    Returns locations from the local rooms catalogue if one exists (stdio mode
+    only), otherwise returns the locations configured via INDICO_*_ROOM_LOCATIONS.
     The location name is required by search_rooms, find_available_rooms,
-    get_room_reservations, and book_room.
+    get_room_reservations, and room booking. If neither source has any, the
+    result is an empty list with a 'next_step'.
 
-    When reading from the cache the response also includes 'cache_updated'
-    (ISO date the cache was last refreshed) and 'cache_age_days' so the caller
-    can decide whether to re-run discover_rooms.
+    When reading from the catalogue the response also includes 'cache_updated'
+    (ISO date the catalogue was last refreshed) and 'cache_age_days' so the
+    caller can decide whether to rebuild it.
     """
     cfg = _config.get(instance) if _config else None
     instance_name = cfg.name if cfg else "default"
@@ -914,13 +1086,25 @@ async def list_room_locations(
     if cfg and cfg.room_locations:
         return {"locations": sorted(cfg.room_locations)}
 
+    if not _local_files_enabled():
+        # discover_rooms is hidden here (HTTP mode or --read-only), so it
+        # cannot be the next step.
+        return {
+            "locations": [],
+            "next_step": (
+                "INDICO_ROOM_LOCATIONS is not configured on this server. Pass the site "
+                "name as `location` to search_rooms, find_available_rooms or "
+                "get_room_reservations; ask the user for the exact site name shown in "
+                "Indico's room booking pages if you do not know it."
+            ),
+        }
     raise ValueError(
         "No rooms cache found and no INDICO_*_ROOM_LOCATIONS configured. "
         "Run discover_rooms to build a catalogue, or set room locations in the env config."
     )
 
 
-@app.tool()
+@app.tool(tags={LOCAL_FILES_TAG})
 async def discover_rooms(
     locations: Annotated[list[str] | None, Field(
         description="Location names to scan. If omitted, uses INDICO_*_ROOM_LOCATIONS from config."
@@ -1014,11 +1198,11 @@ async def search_rooms(
     """
     Find rooms by name and return their numeric IDs.
 
-    If a rooms cache exists (built by discover_rooms), searches it across all
+    If a local rooms catalogue exists (stdio mode only), searches it across all
     locations without any API call. Falls back to scanning reservation history
     live if no cache exists, in which case `location` is required.
 
-    Each result includes the room id (needed by find_available_rooms and book_room),
+    Each result includes the room id (needed by find_available_rooms and to book the room),
     full_name, and location.
 
     Example: search_rooms("Xenon") finds all rooms with "Xenon" in the name across
@@ -1049,6 +1233,12 @@ async def search_rooms(
 
     # Slow path: live API scan (requires location)
     if not location:
+        if not _local_files_enabled():
+            raise ValueError(
+                "Pass `location`, the site name in Indico's room booking "
+                "(e.g. search_rooms(location='AlbaNova')); list_room_locations shows "
+                "any configured for this server."
+            )
         raise ValueError(
             "No rooms cache found. Either run discover_rooms first, or provide "
             "a location name to search live (e.g. search_rooms(location='AlbaNova'))."
@@ -1125,7 +1315,7 @@ async def find_available_rooms(
 
     Discovers known rooms from reservation history (past year + next 3 months), then
     checks which are booked in the requested window. Returns rooms with no conflict,
-    each with its numeric id (needed for book_room) and full_name.
+    each with its numeric id (needed to book the room) and full_name.
 
     Use name_filter to narrow to a specific room or building wing.
 
@@ -1245,7 +1435,7 @@ async def get_room_reservations(
     return [normalize_reservation(r) for r in extract_results(data)]
 
 
-@app.tool()
+@app.tool(tags={WRITE_TAG})
 async def book_room(
     room_id: Annotated[int, Field(description="Indico room ID (from search_rooms or find_available_rooms).")],
     from_dt: Annotated[str, Field(description="Booking start, YYYY-MM-DDTHH:MM.")],
@@ -1287,7 +1477,8 @@ async def book_room(
     automatically on failure.
 
     IMPERSONATION: the booked_for parameter allows booking on behalf of another
-    user. Only use it when the user has explicitly authorised this action.
+    user. Only use it when the user has explicitly authorised this action. It is
+    not offered over HTTP, where the token owner is always the one booking.
 
     Returns the booking confirmation from Indico, including the reservation ID if
     successful. When dry_run=True, returns the parameters that would have been sent
@@ -1340,6 +1531,11 @@ async def book_room(
         raise ValueError(str(e)) from e
 
 
+# The default (stdio, read-write) tool set comes from the same code that
+# builds every other mode.
+_apply_mode()
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -1351,17 +1547,23 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address")
     parser.add_argument("--port", type=int, default=8000, help="HTTP port")
     parser.add_argument(
+        "--read-only", action="store_true",
+        help="Hide tools that change state in Indico (book_room) or write to "
+             "local disk (download_attachment, discover_rooms)",
+    )
+    parser.add_argument(
         "--auth-cache-ttl", type=float, default=60.0,
         help="Seconds to cache a successful token check (HTTP mode)",
     )
     args = parser.parse_args(argv)
+    set_read_only(args.read_only)
 
     if args.transport == "stdio":
         app.run()
         return
 
     try:
-        configure_http_auth(Config(), cache_ttl_seconds=args.auth_cache_ttl)
+        configure_http_mode(Config(), cache_ttl_seconds=args.auth_cache_ttl)
     except ValueError as exc:
         parser.error(str(exc))
     # Stateless: no per-session server state, so any replica can serve any request.

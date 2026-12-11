@@ -8,6 +8,8 @@ Nothing inside the indico-mcp process is patched.
 """
 
 import asyncio
+import base64
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -30,6 +32,7 @@ from indico_mcp.config import Config, InstanceConfig
 GOOD = "good-token"
 DOWN = "indico-is-down"
 MAINTENANCE = "indico-serves-a-maintenance-page"
+PDF_BYTES = b"%PDF-1.4 fake slides"
 
 INITIALIZE = {
     "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -46,6 +49,7 @@ class FakeIndico:
     export_auth: list[str | None] = field(default_factory=list)
     # (event_id, Authorization header) for every export request.
     export_seen: list[tuple[str, str | None]] = field(default_factory=list)
+    download_auth: list[str | None] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -79,9 +83,17 @@ def fake_indico() -> Iterator[FakeIndico]:
              "contributions": []},
         ]})
 
+    async def attachment(request: Request) -> Response:
+        state.download_auth.append(request.headers.get("authorization"))
+        name = request.path_params["name"]
+        body = PDF_BYTES if name == "slides.pdf" else b"x" * (server.HTTP_MAX_ATTACHMENT_BYTES + 1)
+        return Response(body, media_type="application/pdf",
+                        headers={"content-disposition": f'inline; filename="{name}"'})
+
     app = Starlette(routes=[
         Route("/api/user/", api_user),
         Route("/export/event/{event_id}.json", export_event),
+        Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
     ])
     with serve(app, port):
         yield state
@@ -90,13 +102,21 @@ def fake_indico() -> Iterator[FakeIndico]:
 @pytest.fixture
 def indico_mcp_url(monkeypatch, fake_indico) -> Iterator[str]:
     monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
-    server.configure_http_auth(Config())
+    server.configure_http_mode(Config())
     port = free_port()
-    try:
-        with serve(server.app.http_app(stateless_http=True), port):
-            yield f"http://127.0.0.1:{port}"
-    finally:
-        server.reset_auth()
+    with serve(server.app.http_app(stateless_http=True), port):
+        yield f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
+    # The AF configuration: HTTP mode with --read-only.
+    monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
+    server.set_read_only(True)
+    server.configure_http_mode(Config())
+    port = free_port()
+    with serve(server.app.http_app(stateless_http=True), port):
+        yield f"http://127.0.0.1:{port}"
 
 
 async def _post_initialize(url: str, token: str | None) -> httpx.Response:
@@ -187,7 +207,7 @@ def test_http_mode_refuses_a_static_token(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_TOKEN", "indp_shared")
     with pytest.raises(ValueError, match="INDICO_TOKEN"):
-        server.configure_http_auth(Config())
+        server.configure_http_mode(Config())
     assert server.app.auth is None
 
 
@@ -197,8 +217,16 @@ def test_http_mode_refuses_multiple_instances(monkeypatch):
     monkeypatch.setenv("INDICO_A_URL", "https://a.example")
     monkeypatch.setenv("INDICO_B_URL", "https://b.example")
     with pytest.raises(ValueError, match="one Indico instance"):
-        server.configure_http_auth(Config())
+        server.configure_http_mode(Config())
     assert server.app.auth is None
+
+
+def test_http_mode_cannot_be_configured_twice(monkeypatch):
+    # A second call would stack another copy of the HTTP tool transform.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.configure_http_mode(Config())
+    with pytest.raises(RuntimeError, match="already"):
+        server.configure_http_mode(Config())
 
 
 def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys):
@@ -209,3 +237,134 @@ def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys
     assert exc.value.code == 2
     assert "INDICO_TOKEN" in capsys.readouterr().err
     assert server.app.auth is None
+
+
+# --- tools that are unsafe on a shared server ------------------------------
+
+async def _tool_names(url: str) -> set[str]:
+    async with Client(f"{url}/mcp", auth=GOOD) as c:
+        return {t.name for t in await c.list_tools()}
+
+
+async def test_http_mode_hides_tools_that_write_to_the_server_disk(indico_mcp_url):
+    names = await _tool_names(indico_mcp_url)
+    # download_attachment(save_to=...) would let any caller write any path on
+    # the server; discover_rooms writes a catalogue file shared by all callers.
+    assert "download_attachment" not in names
+    assert "discover_rooms" not in names
+    assert "get_attachment_content" in names
+
+
+async def test_get_attachment_content_returns_the_file_inline(indico_mcp_url, fake_indico):
+    url = f"{fake_indico.url}/event/1/attachments/2/3/slides.pdf"
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert result.structured_content == {
+        "filename": "slides.pdf", "content_type": "application/pdf", "size": len(PDF_BYTES),
+        "url": url, "content_included": True, "next_step": None,
+    }
+    [block] = [b for b in result.content if b.type == "resource"]
+    assert block.resource.mime_type == "application/pdf"
+    assert base64.b64decode(block.resource.blob) == PDF_BYTES
+    assert str(block.resource.uri).endswith("slides.pdf")
+    assert fake_indico.download_auth == [f"Bearer {GOOD}"]
+
+
+async def test_get_attachment_content_declares_an_object_output_schema(indico_mcp_url):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        [tool] = [t for t in await c.list_tools() if t.name == "get_attachment_content"]
+    assert tool.output_schema["type"] == "object"
+    assert {"filename", "content_type", "size", "url"} <= set(tool.output_schema["properties"])
+
+
+def test_inline_attachment_limit_is_at_most_2_mb():
+    # The content travels base64 in the model's context (AF guide B1).
+    assert server.HTTP_MAX_ATTACHMENT_BYTES <= 2 * 1024 * 1024
+
+
+async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and_url(
+        indico_mcp_url, fake_indico):
+    url = f"{fake_indico.url}/event/1/attachments/2/4/huge.pdf"
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert not result.is_error
+    meta = result.structured_content
+    assert meta["content_included"] is False
+    assert (meta["filename"], meta["content_type"], meta["url"]) == ("huge.pdf", "application/pdf", url)
+    assert meta["size"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
+    assert url in meta["next_step"]
+    assert [b.type for b in result.content] == ["text"]
+
+
+async def test_http_mode_never_reads_a_rooms_cache_file(monkeypatch, tmp_path, fake_indico):
+    # A catalogue left on disk would be shared by every caller.
+    (tmp_path / "default_rooms.json").write_text(
+        '{"updated": "2026-01-01", "locations": {"Cached Site": []}}'
+    )
+    monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
+    monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Configured Site")
+    server.configure_http_mode(Config())
+    port = free_port()
+    with serve(server.app.http_app(stateless_http=True), port):
+        async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
+            result = await c.call_tool("list_room_locations", {})
+    assert result.data == {"locations": ["Configured Site"]}
+
+
+# --- no text names a tool the caller cannot see ------------------------------
+
+# Every tool the server registers, from the module docstring's tool list.
+ALL_TOOLS = set(re.findall(r"^  (\w+)\s+—", server.__doc__, re.MULTILINE))
+
+
+async def _hidden_tools_named(url: str) -> set[str]:
+    async with Client(f"{url}/mcp", auth=GOOD) as c:
+        listed = await c.list_tools()
+        instructions = c.instructions or ""
+    hidden = ALL_TOOLS - {t.name for t in listed}
+    texts = [instructions] + [json.dumps(t.model_dump(mode="json")) for t in listed]
+    return {name for name in hidden for text in texts if re.search(rf"\b{name}\b", text)}
+
+
+async def test_http_mode_never_names_a_hidden_tool(indico_mcp_url):
+    assert await _hidden_tools_named(indico_mcp_url) == set()
+
+
+async def test_http_read_only_mode_never_names_a_hidden_tool(indico_mcp_read_only_url):
+    async with Client(f"{indico_mcp_read_only_url}/mcp", auth=GOOD) as c:
+        assert "book_room" not in {t.name for t in await c.list_tools()}
+    assert await _hidden_tools_named(indico_mcp_read_only_url) == set()
+
+
+async def test_list_room_locations_without_configuration_gives_a_next_step(indico_mcp_url):
+    # Over HTTP there is no rooms catalogue. With no configured locations the
+    # tool must still answer, without pointing at a tool the caller cannot see.
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.data["locations"] == []
+    assert "INDICO_ROOM_LOCATIONS" in result.data["next_step"]
+    assert "search_rooms" in result.data["next_step"]
+
+
+async def test_search_rooms_without_location_names_the_location_argument(indico_mcp_url):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("search_rooms", {"name_filter": "Xenon"}, raise_on_error=False)
+    assert result.is_error
+    text = result.content[0].text
+    assert "location" in text
+    assert "discover_rooms" not in text
+
+
+# --- identity is ambient (AF guide U6) ---------------------------------------
+
+async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
+        result = await c.call_tool("book_room", {
+            "room_id": 1, "from_dt": "2027-01-04T10:00", "to_dt": "2027-01-04T11:00",
+            "reason": "test", "booked_for": "someone-else", "dry_run": True,
+        }, raise_on_error=False)
+    assert "booked_for" not in tool.input_schema["properties"]
+    assert result.is_error
+    assert "booked_for" in result.content[0].text

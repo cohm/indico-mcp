@@ -21,6 +21,7 @@ Works with any Indico instance — configure multiple instances simultaneously a
 | `list_category_info` | Category name, description, and direct subcategories with names |
 | `list_event_attachments` | Paginated attachments (`items` + `pagination`) for an event or contribution |
 | `download_attachment` | Download an attachment file to disk given its download URL |
+| `get_attachment_content` | Return an attachment inline (up to 2 MB) with its metadata; offered instead of `download_attachment` in HTTP mode and with `--read-only` |
 | `list_room_locations` | List known room booking sites for this instance |
 | `discover_rooms` | Scan reservation history to build a local room catalogue |
 | `search_rooms` | Find rooms by name and get their numeric IDs (needed for booking) |
@@ -171,6 +172,24 @@ The token needs the `read:legacy_api` scope ("Classic API (read only)") for the
 export API, plus `read:user` or `read:everything` for the token check. Tools
 that call Indico's web endpoints (`search_categories`, `list_category_info`,
 `search_events_by_keyword`) also need `read:everything`.
+
+Tools that would write to the server's own disk are swapped out in HTTP mode:
+
+- `download_attachment` is replaced by `get_attachment_content`, which returns
+  the file inside the MCP response (up to 2 MB) with its metadata, instead of
+  saving it on the server. For a larger file it returns only the metadata and
+  the URL, for the user to open in a browser. Attachment downloads are Indico
+  web endpoints, so the token needs `read:everything`.
+- `discover_rooms` is not offered, and the room tools never read a rooms cache
+  file, because one catalogue would be shared by every caller. They use the
+  configured `INDICO_ROOM_LOCATIONS` and live lookups instead.
+- `book_room` takes no `booked_for` argument: the caller's own token is
+  always the one booking.
+
+`--read-only` (either transport) hides `book_room`, the only tool that changes
+anything in Indico, and the tools that write to local disk
+(`download_attachment`, `discover_rooms`). `get_attachment_content`, which
+writes nothing, is offered in their place, as in HTTP mode.
 
 HTTP mode serves exactly one Indico instance, because a token is only valid at
 the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,

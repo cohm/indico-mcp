@@ -37,6 +37,22 @@ class IndicoError(Exception):
         self.status_code = status_code
 
 
+class FileTooLargeError(IndicoError):
+    """Raised when a download exceeds the caller's size limit.
+
+    Carries the file's metadata so the caller can describe the file even
+    though it refuses the content. ``size`` is the declared Content-Length
+    or, when Indico declared none, a lower bound: the bytes read before
+    reading stopped.
+    """
+
+    def __init__(self, message: str, *, filename: str, content_type: str, size: int) -> None:
+        super().__init__(message)
+        self.filename = filename
+        self.content_type = content_type
+        self.size = size
+
+
 class IndicoClient:
     def __init__(
         self,
@@ -223,60 +239,74 @@ class IndicoClient:
                 "the configured Indico host."
             )
 
+        # Stream the body so the size limit caps what is read into memory, not
+        # only what is returned: a refused file is never held whole.
         try:
-            resp = await self._http.get(url, headers=self._auth_headers())
+            async with self._http.stream("GET", url, headers=self._auth_headers()) as resp:
+                # Belt-and-suspenders: verify no cross-host redirect occurred.
+                # httpx already strips the Authorization header on cross-host redirects
+                # (RFC behaviour), but we refuse the result anyway to avoid surprises.
+                final_host = urlparse(str(resp.url)).netloc
+                if final_host and final_host != self._base_host:
+                    raise IndicoError(
+                        f"Download redirected to an unexpected host '{final_host}'. "
+                        "Refusing to process content from an untrusted host."
+                    )
+
+                if resp.status_code == 401:
+                    raise IndicoError("Authentication failed. Check INDICO_TOKEN.", 401)
+                if resp.status_code == 403:
+                    raise IndicoError("Access denied — file may be protected.", 403)
+                if resp.status_code == 404:
+                    raise IndicoError("File not found.", 404)
+                if not resp.is_success:
+                    raise IndicoError(
+                        f"Download failed with HTTP {resp.status_code}", resp.status_code
+                    )
+
+                # Extract filename from Content-Disposition header or URL.
+                # Use only the basename to prevent path-traversal via a crafted header.
+                filename = "download"
+                cd = resp.headers.get("content-disposition", "")
+                if "filename=" in cd:
+                    # Parse filename from header (handles both quoted and unquoted)
+                    for part in cd.split(";"):
+                        part = part.strip()
+                        if part.startswith("filename="):
+                            filename = part.split("=", 1)[1].strip().strip('"')
+                            break
+                else:
+                    # Fall back to last path segment of URL
+                    filename = url.rsplit("/", 1)[-1].split("?")[0] or filename
+
+                # Strip any directory components supplied by the server to prevent
+                # path-traversal when the filename is later used to build a file path.
+                filename = Path(filename).name
+                if filename in ("", "..", "."):
+                    filename = "download"
+
+                content_type = resp.headers.get("content-type", "application/octet-stream")
+
+                def too_large(size: str, size_bytes: int) -> FileTooLargeError:
+                    return FileTooLargeError(
+                        f"File exceeds size limit ({size} > {max_size} bytes). "
+                        f"Open {url} in a browser signed in to Indico to get it instead.",
+                        filename=filename,
+                        content_type=content_type,
+                        size=size_bytes,
+                    )
+
+                declared = int(resp.headers.get("content-length") or 0)
+                if declared > max_size:
+                    raise too_large(str(declared), declared)
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    buf += chunk
+                    if len(buf) > max_size:
+                        raise too_large(f"at least {len(buf)}", len(buf))
+                content = bytes(buf)
         except httpx.RequestError as exc:
             raise IndicoError(f"Network error downloading file: {exc}") from exc
-
-        # Belt-and-suspenders: verify no cross-host redirect occurred.
-        # httpx already strips the Authorization header on cross-host redirects
-        # (RFC behaviour), but we refuse the result anyway to avoid surprises.
-        final_host = urlparse(str(resp.url)).netloc
-        if final_host and final_host != self._base_host:
-            raise IndicoError(
-                f"Download redirected to an unexpected host '{final_host}'. "
-                "Refusing to process content from an untrusted host."
-            )
-
-        if resp.status_code == 401:
-            raise IndicoError("Authentication failed. Check INDICO_TOKEN.", 401)
-        if resp.status_code == 403:
-            raise IndicoError("Access denied — file may be protected.", 403)
-        if resp.status_code == 404:
-            raise IndicoError("File not found.", 404)
-        if not resp.is_success:
-            raise IndicoError(
-                f"Download failed with HTTP {resp.status_code}", resp.status_code
-            )
-
-        content = resp.content
-        if len(content) > max_size:
-            raise IndicoError(
-                f"File exceeds size limit ({len(content)} > {max_size} bytes)."
-            )
-
-        # Extract filename from Content-Disposition header or URL.
-        # Use only the basename to prevent path-traversal via a crafted header.
-        filename = "download"
-        cd = resp.headers.get("content-disposition", "")
-        if "filename=" in cd:
-            # Parse filename from header (handles both quoted and unquoted)
-            for part in cd.split(";"):
-                part = part.strip()
-                if part.startswith("filename="):
-                    filename = part.split("=", 1)[1].strip().strip('"')
-                    break
-        else:
-            # Fall back to last path segment of URL
-            filename = url.rsplit("/", 1)[-1].split("?")[0] or filename
-
-        # Strip any directory components supplied by the server to prevent
-        # path-traversal when the filename is later used to build a file path.
-        filename = Path(filename).name
-        if filename in ("", "..", "."):
-            filename = "download"
-
-        content_type = resp.headers.get("content-type", "application/octet-stream")
 
         return DownloadResult(
             content=content,
