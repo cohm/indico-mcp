@@ -253,7 +253,8 @@ async def test_category_contributions_cap_the_events_read_per_call():
         result = await c.call_tool(
             "get_category_contributions", {"category_id": 5}, raise_on_error=False
         )
-    assert route.call_count == server._MAX_CATEGORY_EVENT_BATCHES
+    # The batches, then one single-event probe for whether any events follow.
+    assert route.call_count == server._MAX_CATEGORY_EVENT_BATCHES + 1
     assert result.is_error or "date range" in result.structured_content["note"]
 
 
@@ -390,3 +391,211 @@ async def test_find_available_rooms_refuses_when_the_window_is_not_fully_read(
                     "to_time": "10:00",
                 },
             )
+
+
+# --- review fixes: no pager loops, no repeats, no backend mixing ---------------
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_find_events_by_title_errors_with_a_way_past_an_oversized_event():
+    respx.get(f"{BASE}/export/event/search/big.json").mock(
+        return_value=export([{"id": 1}, {"id": 2}])
+    )
+    respx.get(f"{BASE}/export/event/1-2.json").mock(
+        return_value=export(
+            [
+                {"id": "1", "title": "t", "description": "x" * 60_000},
+                {"id": "2", "title": "u"},
+            ]
+        )
+    )
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="offset=1"):
+            await c.call_tool("find_events_by_title", {"title": "big", "limit": 5})
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_find_events_by_title_continues_after_an_event_the_export_dropped():
+    # Title hits 10, 9, 8; event 9 is not exported (deleted or protected).
+    respx.get(f"{BASE}/export/event/search/t.json").mock(
+        return_value=export([{"id": 10}, {"id": 9}, {"id": 8}])
+    )
+    respx.get(f"{BASE}/export/event/10-9-8.json").mock(
+        return_value=export([{"id": "10", "title": "a"}, {"id": "8", "title": "c"}])
+    )
+    result = await call("find_events_by_title", {"title": "t", "limit": 2})
+    page = result.structured_content
+    assert [e["id"] for e in page["items"]] == [10, 8]
+    # Event 8 is title hit 2, so the next page starts after it.
+    assert (page["truncated"], page["next_offset"]) == (True, 3)
+    assert "offset=3" in page["note"]
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_find_events_by_title_dated_window_says_how_to_continue():
+    hits = [{"id": i} for i in range(server._DATE_FILTER_WINDOW, 0, -1)]
+    respx.get(f"{BASE}/export/event/search/t.json").mock(return_value=export(hits))
+    # The date filter keeps only the first two hits.
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export(
+            [{"id": str(server._DATE_FILTER_WINDOW - i), "title": "a"} for i in (0, 1)]
+        )
+    )
+    result = await call(
+        "find_events_by_title", {"title": "t", "from_date": "2024-01-01", "limit": 5}
+    )
+    page = result.structured_content
+    assert len(page["items"]) == 2
+    # Every hit in the window was checked, so the next page starts after it.
+    assert page["next_offset"] == server._DATE_FILTER_WINDOW
+    assert "most recent" in page["note"]
+    assert f"offset={server._DATE_FILTER_WINDOW}" in page["note"]
+
+
+def search_api(total: int, hits_by_page: dict[int, list[Any]]):
+    def respond(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        hits = [{"event_id": h} for h in hits_by_page.get(page, [])]
+        pages = max(hits_by_page, default=0)
+        return httpx.Response(
+            200, json={"pages": pages, "total": total, "results": hits}
+        )
+
+    return respond
+
+
+def export_requested_events(drop: set[str] = frozenset()):  # type: ignore[assignment]
+    def respond(request: httpx.Request) -> httpx.Response:
+        ids = request.url.path.split("/")[-1].removesuffix(".json").split("-")
+        return export([{"id": i, "title": "E"} for i in ids if i not in drop])
+
+    return respond
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_keyword_search_past_the_last_hit_does_not_fall_back_to_titles():
+    respx.get(f"{BASE}/search/api/search").mock(
+        side_effect=search_api(3, {1: [1, 2, 3]})
+    )
+    legacy = respx.get(f"{BASE}/export/event/search/kw.json").mock(
+        return_value=export([{"id": "99", "title": "unrelated title match"}])
+    )
+    result = await call("search_events_by_keyword", {"keyword": "kw", "offset": 30})
+    page = result.structured_content
+    assert (page["items"], page["total"], page["truncated"]) == ([], 3, False)
+    assert not legacy.called
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_keyword_search_with_no_hits_does_not_fall_back_to_titles():
+    respx.get(f"{BASE}/search/api/search").mock(side_effect=search_api(0, {}))
+    legacy = respx.get(f"{BASE}/export/event/search/kw.json").mock(
+        return_value=export([{"id": "99", "title": "unrelated title match"}])
+    )
+    result = await call("search_events_by_keyword", {"keyword": "kw"})
+    assert result.structured_content["items"] == []
+    assert not legacy.called
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_keyword_search_continues_after_hits_the_export_dropped():
+    # Hits 1-10 on page 1; event 2 is not exported and hit 3 has no event.
+    respx.get(f"{BASE}/search/api/search").mock(
+        side_effect=search_api(10, {1: [1, 2, None, 4, 5, 6, 7, 8, 9, 10]})
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        side_effect=export_requested_events(drop={"2"})
+    )
+    seen: list[int] = []
+    offset: int | None = 0
+    while offset is not None:
+        result = await call(
+            "search_events_by_keyword", {"keyword": "kw", "limit": 3, "offset": offset}
+        )
+        page = result.structured_content
+        seen += [e["id"] for e in page["items"]]
+        assert page.get("next_offset") != offset
+        offset = page.get("next_offset")
+    assert seen == [1, 4, 5, 6, 7, 8, 9, 10]
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_category_of_exactly_the_events_read_is_not_reported_incomplete():
+    n_events = server._CATEGORY_EVENT_BATCH * server._MAX_CATEGORY_EVENT_BATCHES
+
+    def events(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params.get("offset", 0))
+        limit = int(request.url.params["limit"])
+        return export(
+            [
+                # One contribution in the first event, so the scan has something to show.
+                {"id": str(e), "contributions": [{"id": "1"}] if e == 0 else []}
+                for e in range(offset, min(offset + limit, n_events))
+            ]
+        )
+
+    respx.get(f"{BASE}/export/categ/5.json").mock(side_effect=events)
+    result = await call("get_category_contributions", {"category_id": 5})
+    page = result.structured_content
+    assert page["truncated"] is False
+    assert "date range" not in (page.get("note") or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_category_scan_skips_an_event_repeated_across_batches():
+    def events(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params.get("offset", 0))
+        limit = int(request.url.params["limit"])
+        # Equal start times can reorder events between requests: event 49 comes
+        # back again at the head of the second batch.
+        ids = list(range(offset, offset + limit))
+        if offset == limit:
+            ids = [limit - 1, *ids[:-1]]
+        return export(
+            [
+                {"id": str(e), "contributions": [{"id": "1"}]}
+                for e in ids
+                if e < limit + 10
+            ]
+        )
+
+    respx.get(f"{BASE}/export/categ/5.json").mock(side_effect=events)
+    items = await page_through(
+        "get_category_contributions", {"category_id": 5, "limit": 200}
+    )
+    ids = [c["event_id"] for c in items]
+    assert len(ids) == len(set(ids))
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_an_oversized_session_block_header_says_to_drop_notes():
+    event = {
+        "id": "1",
+        "sessions": [{"id": 1, "title": "S", "note": {"html": "n" * 200_000}}],
+    }
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=export([event]))
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="include_notes=false"):
+            await c.call_tool(
+                "get_event_sessions", {"event_id": 1, "include_notes": True}
+            )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["find_events_by_title", "search_events_by_keyword", "search_category_events"],
+)
+@pytest.mark.usefixtures("mcp_env")
+async def test_event_search_limits_describe_the_byte_cut(name):
+    async with Client(server.app) as c:
+        [tool] = [t for t in await c.list_tools() if t.name == name]
+    assert "result limit" in tool.input_schema["properties"]["limit"]["description"]
