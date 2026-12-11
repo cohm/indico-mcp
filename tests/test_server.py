@@ -643,3 +643,49 @@ async def test_no_text_names_a_classic_api_read_and_write_scope(monkeypatch):
     booking = tools["book_room"].description or ""
     assert "write:legacy_api" in booking
     assert "read:legacy_api" in booking
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_paging_in_indicos_order_says_ties_can_move():
+    # One request per page, ordered by start time alone on Indico's side: an
+    # event tied with another can land on either side of a page boundary.
+    respx.get(f"{BASE}/export/categ/5.json").mock(
+        return_value=export_result([raw_event(i, "E", 5) for i in range(3)])
+    )
+    respx.get(f"{BASE}/export/event/search/E.json").mock(
+        return_value=export_result([{"id": str(i), "title": "E"} for i in range(3)])
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(i, "E", 5) for i in range(3)])
+    )
+    respx.get(f"{BASE}/search/api/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "pages": 1,
+                "total": 3,
+                "results": [{"event_id": i} for i in range(3)],
+            },
+        )
+    )
+
+    pages = [
+        await server.search_category_events(5, limit=2),
+        await server.find_events_by_title("E", limit=2),
+        await server.search_events_by_keyword("E", limit=2),
+    ]
+
+    for page in pages:
+        assert page.truncated is True
+        assert server._INDICO_ORDER_NOTE in (page.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_last_page_in_indicos_order_has_no_tie_note():
+    respx.get(f"{BASE}/export/categ/5.json").mock(
+        return_value=export_result([raw_event(1, "E", 5)])
+    )
+    page = await server.search_category_events(5, limit=2)
+    assert page.note is None

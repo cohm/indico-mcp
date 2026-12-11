@@ -631,6 +631,15 @@ _BROWSE_SAMPLE = 200
 _CATEGORY_EVENT_BATCH = 50
 _MAX_CATEGORY_EVENT_BATCHES = 10
 
+# Added to a page's note when the listing pages through Indico's own order,
+# which ranks events by start time (or relevance) alone and breaks ties
+# arbitrarily per request; get_category_contributions, which batches itself,
+# breaks ties on event ID instead.
+_INDICO_ORDER_NOTE = (
+    "Indico sets this order and may break ties differently between requests, so "
+    "an event can be repeated or skipped where pages meet."
+)
+
 # Reservations read from Indico per room-history scan, and for the booked rooms
 # in find_available_rooms' window.
 _MAX_RESERVATIONS_SCANNED = 5000
@@ -701,6 +710,7 @@ def _page(
     extra_note: str | None = None,
     skip_hint: str = "",
     empty_hint: str = "",
+    indico_order: bool = False,
 ) -> dict[str, Any]:
     """Return the ListResult fields for `window`, the records from `offset` on.
 
@@ -715,6 +725,8 @@ def _page(
     from `offset` and `scanned` how many upstream records the whole window
     covers, so the next page starts right after the last record shown.
     `incomplete` marks a page truncated with no offset that reaches the rest.
+    `indico_order` marks a listing in Indico's own order, whose ties may move
+    between pages; a page with more to come says so.
     """
     kept = _fit(window, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
     if positions is None:
@@ -742,6 +754,8 @@ def _page(
             f"Showing {kept}{of_total} {what} (offset={offset}){why}. "
             f"Pass offset={end} to see more."
         )
+        if indico_order:
+            notes.append(_INDICO_ORDER_NOTE)
     if extra_note:
         notes.append(extra_note)
     elif not window:
@@ -981,6 +995,9 @@ async def find_events_by_title(
     most recent title matches (from `offset`) are considered; `truncated` and
     `note` say when that window was full, so older events in the range may be
     missing. `offset` counts title matches: pass the previous next_offset.
+    Indico sets the order and breaks ties between events that start together
+    differently per request, so such an event can be repeated or skipped where
+    pages meet.
     """
     client = _client(instance)
     encoded = urllib.parse.quote(title, safe="")
@@ -1029,6 +1046,7 @@ async def find_events_by_title(
             else None,
             empty_hint=f"No title matches '{title}' in the date range. Try a shorter "
             "title fragment, drop from_date/to_date, or use search_events_by_keyword.",
+            indico_order=True,
         )
     )
 
@@ -1320,6 +1338,10 @@ async def search_category_events(
 
     Returns a list of events with id, title, type, start/end times, location, and URL.
     Use get_event_details or get_event_contributions to drill into a specific event.
+
+    Events come in start-time order as Indico sorts them, one request per page.
+    Indico breaks ties between events that start together differently per
+    request, so such an event can be repeated or skipped where pages meet.
     """
     client = _client(instance)
     params: dict[str, Any] = {
@@ -1348,6 +1370,7 @@ async def search_category_events(
             more=more,
             empty_hint="Widen from_date/to_date, drop keyword, or check "
             "category_id with search_categories or browse_category.",
+            indico_order=True,
         )
     )
 
@@ -1592,7 +1615,9 @@ async def search_events_by_keyword(
     read:everything scope the search API needs). Returns matching events
     with id, title, category, dates, and URL. `truncated` and `note` say when
     paging stopped before `limit` matches were collected; `total` counts all
-    matches when the search API reports it.
+    matches when the search API reports it. Indico sets the order of matches
+    and may break ties differently per request, so a match can be repeated or
+    skipped where pages meet.
     """
     client = _client(instance)
 
@@ -1662,6 +1687,7 @@ async def search_events_by_keyword(
                 else None,
                 empty_hint="Try another keyword, or find_events_by_title with a "
                 "fragment of the event title.",
+                indico_order=True,
             )
         )
 
@@ -1684,6 +1710,7 @@ async def search_events_by_keyword(
             more=len(results) > limit,
             empty_hint="Try another keyword, or find_events_by_title with a "
             "fragment of the event title.",
+            indico_order=True,
         )
     )
 
