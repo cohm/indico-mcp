@@ -109,6 +109,7 @@ from .models import (
     normalize_reservation,
     normalize_room,
     normalize_session,
+    user_full_name,
 )
 
 if TYPE_CHECKING:
@@ -507,8 +508,18 @@ def _client(instance: str | None) -> IndicoClient:
     if _config is None:
         msg = "Indico MCP server is not initialised — lifespan did not run"
         raise RuntimeError(msg)
-    cfg = _config.get(instance)
-    return _clients[cfg.name]
+    return _clients[_instance_config(instance).name]
+
+
+def _instance_config(instance: str | None) -> InstanceConfig:
+    """Return the named instance's configuration; an unknown name is the caller's error."""
+    if _config is None:
+        msg = "Indico MCP server is not initialised — lifespan did not run"
+        raise RuntimeError(msg)
+    try:
+        return _config.get(instance)
+    except ValueError as e:
+        raise IndicoToolError(str(e), category="invalid_argument") from e
 
 
 # Next steps for an Indico error whose message names none of its own (AF guide
@@ -784,10 +795,7 @@ async def whoami(
     export API, which every read uses, accepts it (export_api), with a
     next_step when something is wrong. It never returns the token itself.
     """
-    if _config is None:
-        msg = "Indico MCP server is not initialised — lifespan did not run"
-        raise RuntimeError(msg)
-    cfg = _config.get(instance)
+    cfg = _instance_config(instance)
     client = _client(instance)
     hint = _credential_hint(cfg)
 
@@ -800,10 +808,10 @@ async def whoami(
     else:
         source = "environment" if cfg.token else "none"
         user = await _user_from_indico(client)
-        first_last = [user.get("first_name"), user.get("last_name")]
-        user["name"] = " ".join(str(p) for p in first_last if p) or None
+        user["name"] = user_full_name(user)
 
     export_api: ExportApiStatus = "ok"
+    next_step: str | None = None
     try:
         await client.export("categ/0", limit=0)
     except IndicoError as e:
@@ -811,18 +819,22 @@ async def whoami(
             _forget_rejected_token()
         if e.category == "insufficient_scope":
             export_api = "insufficient_scope"
+            next_step = (
+                "The token lacks the 'read:legacy_api' scope every read needs: "
+                f"use a 'Classic API' token. {hint}"
+            )
         elif e.category in ("token_rejected", "auth_required"):
             export_api = "token_rejected"
+            next_step = f"Indico refused the token. {hint}"
         else:
-            export_api = "unavailable"
-
-    next_step = {
-        "token_rejected": f"Indico refused the token. {hint}",
-        "insufficient_scope": "The token lacks the 'read:legacy_api' scope every "
-        f"read needs: use a 'Classic API' token. {hint}",
-        "unavailable": "Indico's export API did not answer. This is likely "
-        "transient: retry in a few seconds.",
-    }.get(export_api)
+            # The error's own text says whether waiting or retrying helps.
+            if e.category in ("upstream_unavailable", "rate_limited"):
+                export_api = "unavailable"
+            elif e.category == "forbidden":
+                export_api = "forbidden"
+            else:
+                export_api = "error"
+            next_step = f"Indico's export API failed: {e}"
     if next_step is None and source == "none":
         next_step = f"No token is in use, so only public content is visible. {hint}"
 
@@ -1733,8 +1745,12 @@ async def list_event_attachments(
 
     note: str | None = None
     if not attachments:
-        note = "No attachments found for this event." + (
-            f" (filtered to contribution {contribution_id})" if contribution_id else ""
+        note = (
+            f"No attachments found for contribution {contribution_id}. Drop "
+            "contribution_id to list the whole event's attachments."
+            if contribution_id
+            else "No attachments found for this event. get_event_details shows "
+            "the event's notes and links."
         )
 
     return ListResult[Attachment](
@@ -1908,8 +1924,8 @@ async def list_room_locations(
     (ISO date the catalogue was last refreshed) and 'cache_age_days' so the
     caller can decide whether to rebuild it.
     """
-    cfg = _config.get(instance) if _config else None
-    instance_name = cfg.name if cfg else "default"
+    cfg = _instance_config(instance)
+    instance_name = cfg.name
 
     cache = _load_rooms_cache(instance_name)
     if cache:
@@ -1924,7 +1940,7 @@ async def list_room_locations(
             cache_age_days=age_days,
         )
 
-    if cfg and cfg.room_locations:
+    if cfg.room_locations:
         return RoomLocations(locations=sorted(cfg.room_locations))
 
     if not _local_files_enabled():
@@ -1979,10 +1995,10 @@ async def discover_rooms(
     site/location names shown in the Indico room booking interface.
     """
     client = _client(instance)
-    cfg = _config.get(instance) if _config else None
-    instance_name = cfg.name if cfg else "default"
+    cfg = _instance_config(instance)
+    instance_name = cfg.name
 
-    scan_locations = locations or (cfg.room_locations if cfg else [])
+    scan_locations = locations or cfg.room_locations
     if not scan_locations:
         msg = (
             "No locations to scan. Provide a list of location names, or set "
@@ -2031,7 +2047,7 @@ async def discover_rooms(
     merged_locations = {**existing.get("locations", {}), **catalogue}
     cache = {
         "instance": instance_name,
-        "base_url": cfg.base_url if cfg else "",
+        "base_url": cfg.base_url,
         "updated": today.isoformat(),
         "locations": merged_locations,
     }
@@ -2119,8 +2135,8 @@ async def search_rooms(
     Example: search_rooms("Xenon") finds all rooms with "Xenon" in the name across
     every cached location.
     """
-    cfg = _config.get(instance) if _config else None
-    instance_name = cfg.name if cfg else "default"
+    cfg = _instance_config(instance)
+    instance_name = cfg.name
 
     # Fast path: use the local cache (only when location is absent or already cached)
     cache = _load_rooms_cache(instance_name)

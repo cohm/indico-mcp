@@ -14,6 +14,7 @@ from indico_mcp.models import (
     normalize_event_header,
     normalize_reservation,
     normalize_session,
+    user_full_name,
 )
 
 
@@ -283,3 +284,16 @@ def test_result_models_refuse_unknown_fields():
 )
 def test_contribution_ids_are_numbers_unless_legacy_strings(raw, expected):
     assert Contribution.model_validate({"id": raw}).id == expected
+
+
+@pytest.mark.parametrize(
+    ("user", "name"),
+    [
+        ({"first_name": "A", "last_name": "B"}, "A B"),
+        ({"first_name": "A", "last_name": ""}, "A"),
+        ({"last_name": "B"}, "B"),
+        ({}, None),
+    ],
+)
+def test_full_name_joins_what_indico_gives(user, name):
+    assert user_full_name(user) == name

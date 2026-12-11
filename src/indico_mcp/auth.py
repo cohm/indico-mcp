@@ -28,6 +28,7 @@ from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
 from .client import IndicoError
+from .models import user_full_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -61,12 +62,6 @@ class _IndicoUnavailableMiddleware:
                 status_code=503,
             )
             await response(scope, receive, send)
-
-
-def _full_name(user: dict[str, object]) -> str | None:
-    """Return the user's name as /api/user/ gives it, or None when it gives none."""
-    parts = [user.get("first_name"), user.get("last_name")]
-    return " ".join(str(p) for p in parts if p) or None
 
 
 @dataclass
@@ -186,7 +181,7 @@ class IndicoTokenVerifier(TokenVerifier):
             client_id="indico",
             scopes=[],
             subject=str(user["id"]),
-            claims={"email": user.get("email"), "name": _full_name(user)},
+            claims={"email": user.get("email"), "name": user_full_name(user)},
         )
         self._cache[key] = _CacheEntry(access=access, expires=now + self._ttl)
         return access

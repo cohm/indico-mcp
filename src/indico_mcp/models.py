@@ -481,8 +481,18 @@ class InstanceList(_Result):
     instances: list[str] = Field(description="Names accepted by `instance`.")
 
 
+def user_full_name(user: dict[str, Any]) -> str | None:
+    """Return the user's name as /api/user/ gives it, or None when it gives none."""
+    parts = [user.get("first_name"), user.get("last_name")]
+    return " ".join(str(p) for p in parts if p) or None
+
+
 TokenSource = Literal["bearer", "environment", "none"]
-ExportApiStatus = Literal["ok", "insufficient_scope", "token_rejected", "unavailable"]
+# unavailable: a failure a retry may fix (Indico down or rate-limiting);
+# forbidden and error: lasting failures, which next_step quotes.
+ExportApiStatus = Literal[
+    "ok", "insufficient_scope", "token_rejected", "forbidden", "unavailable", "error"
+]
 
 
 class WhoAmI(_Result):
