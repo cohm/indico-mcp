@@ -1,5 +1,7 @@
 schema_version: 1
 
+# For the conda-forge/staged-recipes submission only: once the indico-mcp
+# feedstock exists it owns the recipe (and its version), and this copy can go.
 context:
   version: "0.1.0"
   # indico-mcp requires Python >=3.11 (pyproject.toml), above conda-forge's
@@ -11,9 +13,8 @@ package:
   version: ${{ version }}
 
 source:
-  url:
-    https://pypi.org/packages/source/i/indico-mcp/indico_mcp-${{ version
-    }}.tar.gz
+  # prettier-ignore
+  url: https://pypi.org/packages/source/i/indico-mcp/indico_mcp-${{ version }}.tar.gz
   # Placeholder: indico-mcp has no PyPI release yet. Replace with the sha256 of
   # the released sdist (shown on its PyPI "Download files" page) before
   # submitting to conda-forge/staged-recipes.

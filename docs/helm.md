@@ -130,6 +130,9 @@ spec:
         namespace: mcp
       interval: 10m
   values:
+    # indico-mcp release installed at pod startup via pixi; bump with the tag.
+    indicoMcp:
+      version: "X.Y.Z"
     # Every tool the AF exposes is a read-only lookup.
     readOnly: true
     indico:
@@ -193,13 +196,21 @@ or Grafana dashboard. `/healthz` backs the liveness and readiness probes and the
 ## Security context
 
 `podSecurityContext` and `securityContext` (applied to both the init container
-and the main container) are rendered as-is via `toYaml`. The defaults drop all
-Linux capabilities and disable privilege escalation, but stop short of
-`runAsNonRoot`/`readOnlyRootFilesystem`: the init container installs packages
-with `pixi install` and the main container runs `pixi shell-hook`, both of which
-currently expect the pixi image's default (root) user and may write outside the
-`/workspace` emptyDir. See the commented-out suggestions in `values.yaml` if
-you've verified your pixi image tolerates a stricter profile.
+and the main container) are rendered as-is via `toYaml`. By default both
+containers run as uid/gid 1000 (`runAsNonRoot`) on a read-only root filesystem,
+with all Linux capabilities dropped, no privilege escalation and the
+`RuntimeDefault` seccomp profile.
+
+This is stricter than the rucio-mcp and ami-mcp charts, which run the pixi image
+as root. pixi only writes to the manifest directory (`/workspace/.pixi`) and its
+package cache (`~/.cache/rattler`). The chart sets `HOME=/workspace` in both
+containers, so the cache lands on the same `/workspace` emptyDir as the
+environment, and mounts an emptyDir at `/tmp`. With that, `pixi install`,
+`pixi shell-hook` and `indico-mcp` all run unprivileged (checked with the
+`ghcr.io/prefix-dev/pixi:0.69.0-jammy` image as uid 1000 with a read-only root
+filesystem: install, then serve `/healthz` from a second container sharing the
+volume). The cache and environment take about 500 MiB of the `/workspace`
+emptyDir.
 
 ## Freezing the deployed version
 
@@ -217,7 +228,9 @@ helm upgrade indico-mcp ./charts/indico-mcp --reuse-values \
 ```
 
 When `indicoMcp.pixiLockContent` is set, the lock is mounted next to `pixi.toml`
-and pixi installs from it.
+and pixi installs from it with `--locked`: a lock that no longer matches the
+rendered `pixi.toml` (say, after changing `indicoMcp.version`) fails the init
+container rather than being silently re-solved.
 
 ## Verifying and validating the chart
 
@@ -227,6 +240,12 @@ pixi run -e helm helm-test       # render the chart and check args, env, service
 pixi run -e helm helm-template   # render with default values
 helm test indico-mcp -n mcp      # run the /healthz test hook against a live release
 ```
+
+The `helm test` hook is a busybox pod that fetches `/healthz` through the
+Service. A NetworkPolicy that admits only the gateway, like the AF's above,
+blocks it, so the hook times out there; allow ingress from the test pod (it
+carries the release's labels) or check `/healthz` another way, e.g. with
+`kubectl port-forward`.
 
 ## Uninstall
 
