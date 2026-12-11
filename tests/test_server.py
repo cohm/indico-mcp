@@ -189,6 +189,20 @@ async def test_stdio_refused_token_hint_names_the_instance_token_variable(monkey
             await c.call_tool("get_event_details", {"event_id": 1})
 
 
+@respx.mock
+async def test_stdio_refused_token_hint_for_an_instance_named_default(monkeypatch):
+    # A named instance reads INDICO_<NAME>_TOKEN even when its name is "default".
+    monkeypatch.setenv("INDICO_INSTANCES", "default")
+    monkeypatch.setenv("INDICO_DEFAULT_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_DEFAULT_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(
+        return_value=httpx.Response(401)
+    )
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="INDICO_DEFAULT_TOKEN"):
+            await c.call_tool("get_event_details", {"event_id": 1})
+
+
 # --- endpoints that must work on indico.cern.ch (Indico 3.3) -----------------
 
 BASE = "https://indico.example"

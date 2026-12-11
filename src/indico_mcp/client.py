@@ -24,6 +24,10 @@ from .config import InstanceConfig
 # A query-string value. None means "omit": the request methods drop it.
 _ParamValue = str | int | float | bool | None
 
+# How much of a download's error body is read: enough for Indico's OAuth error
+# page or JSON error, while a large error body stays unread.
+_MAX_ERROR_BODY = 64 * 1024
+
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
 _OAUTH_ERROR_RE = re.compile(r"OAuth error: ([a-z_]+)(?::\s*([^<]*))?")
@@ -330,6 +334,28 @@ class IndicoClient:
         body: dict[str, Any] = resp.json()
         return body
 
+    async def _raise_for_download_error(self, resp: httpx.Response, url: str) -> None:
+        """Raise the IndicoError for a streamed download's error response.
+
+        The error helper looks in the body for Indico's OAuth error, which sits
+        near the top of the page, so only the first _MAX_ERROR_BODY bytes are
+        read: a huge error body is never held whole.
+        """
+        head = bytearray()
+        async for chunk in resp.aiter_bytes():
+            head += chunk
+            if len(head) >= _MAX_ERROR_BODY:
+                break
+        # Only the content-type is carried over: aiter_bytes() has already
+        # decoded the body, so a content-encoding header would decode it twice.
+        bounded = httpx.Response(
+            resp.status_code,
+            headers={"content-type": resp.headers.get("content-type", "")},
+            content=bytes(head[:_MAX_ERROR_BODY]),
+            request=resp.request,
+        )
+        self._raise_for_indico_error(bounded, f"file {url}", expect_json=False)
+
     async def download(
         self, url: str, max_size: int = 100 * 1024 * 1024
     ) -> DownloadResult:
@@ -378,9 +404,7 @@ class IndicoClient:
                     raise IndicoError(msg)
 
                 if not resp.is_success:
-                    # The error helper inspects the body for Indico's OAuth
-                    # error; error pages are small, so reading one is safe.
-                    await resp.aread()
+                    await self._raise_for_download_error(resp, url)
                 self._raise_for_indico_error(resp, f"file {url}", expect_json=False)
 
                 # Extract filename from Content-Disposition header or URL.

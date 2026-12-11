@@ -219,15 +219,16 @@ async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico)
 
 async def test_refused_token_hint_points_to_relinking_not_indico_token(indico_mcp_url):
     # Over HTTP the token is the caller's own, issued through their MCP client
-    # (or the AF portal that brokers it); the server's environment is not
-    # theirs to change.
+    # (or a gateway that brokers it); the server's environment is not theirs
+    # to change, and the hint must not assume a particular deployment.
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         with pytest.raises(ToolError) as exc:
             await c.call_tool("get_event_details", {"event_id": int(REFUSED_EVENT)})
     message = str(exc.value)
     assert "invalid_token" in message
-    assert "re-link your Indico account" in message
+    assert "re-authorise your Indico account in your MCP client or gateway" in message
     assert "INDICO_TOKEN" not in message
+    assert "portal" not in message
 
 
 async def test_concurrent_callers_each_reach_indico_with_their_own_token(
