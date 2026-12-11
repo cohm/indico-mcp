@@ -62,9 +62,9 @@ about each are in [Troubleshooting](troubleshooting.md).
 ## Data sensitivity
 
 Agenda content, minutes and attachments returned by these tools go to the
-language model, and from there to its provider. Attachments marked
-`is_protected: true` are access-restricted by their owner; the server
-instructions tell the model to confirm with the user before reading one. See
+language model, and from there to its provider. A requested meeting lookup or summary covers reading relevant
+protected attachments. Respect Indico permissions and client approvals. Ask if
+the scope or intended disclosure is unclear. See
 [Data sensitivity](index.md#data-sensitivity-and-privacy) on the home page.
 
 ---
