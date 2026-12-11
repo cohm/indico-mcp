@@ -102,8 +102,13 @@ async def test_whoami_without_a_token_says_only_public_content_is_visible():
         ),
         (httpx.Response(503), "unavailable", "retry"),
         (httpx.ConnectError("down"), "unavailable", "retry"),
+        (httpx.Response(429), "unavailable", "Wait"),
+        # A refusal or Indico's own error is not transient: no retry advice.
+        (httpx.Response(403), "forbidden", "HTTP 403"),
+        (httpx.Response(404), "error", "HTTP 404"),
+        (httpx.Response(500), "error", "HTTP 500"),
     ],
-    ids=["rejected", "scope", "5xx", "network"],
+    ids=["rejected", "scope", "5xx", "network", "429", "403", "404", "500"],
 )
 async def test_whoami_reports_the_export_probe_without_failing(probe, status, hint):
     respx.get(USER_URL).mock(return_value=httpx.Response(401))
@@ -134,3 +139,13 @@ async def test_whoami_is_a_read_only_diagnostic():
     description = tool.description or ""
     assert "first" in description.split("\n\n")[1]
     assert "never returns the token" in description
+
+
+@respx.mock
+@pytest.mark.usefixtures("with_token")
+@pytest.mark.parametrize("status", [403, 404, 500])
+async def test_whoami_does_not_call_a_lasting_failure_transient(status):
+    respx.get(USER_URL).mock(return_value=httpx.Response(401))
+    respx.get(PROBE_URL).mock(return_value=httpx.Response(status))
+    result = await _whoami()
+    assert "transient" not in result["next_step"]

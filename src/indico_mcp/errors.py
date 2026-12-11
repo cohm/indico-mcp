@@ -26,13 +26,15 @@ ErrorCategory = Literal[
     "insufficient_scope",
     # Indico refused the token's owner access to this content.
     "forbidden",
-    # Indico could not be reached or failed; a retry may succeed.
+    # Indico could not be reached, or a gateway in front of it answered
+    # 502/503/504; a retry may succeed.
     "upstream_unavailable",
     # Indico, or this server's concurrency bound, asked the caller to slow down.
     "rate_limited",
     # The result or file is over a size limit.
     "too_large",
-    # Indico answered in a way none of the above describes.
+    # Indico answered in a way none of the above describes, such as its own
+    # HTTP 500 or a success whose body is not JSON; repeating will not help.
     "upstream_error",
 ]
 

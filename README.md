@@ -85,16 +85,18 @@ a stable category in brackets, followed by what to do next:
 | `token_rejected`       | Indico refused the token: invalid, expired or revoked          |
 | `insufficient_scope`   | The token lacks the scope the request needs                    |
 | `forbidden`            | Indico refused the token's owner access                        |
-| `upstream_unavailable` | Indico could not be reached or failed; retry shortly           |
+| `upstream_unavailable` | Indico could not be reached, or answered 502/503/504; retry    |
 | `rate_limited`         | Indico, or this server's concurrency bound, asked to slow down |
 | `too_large`            | A record or file is over a size limit                          |
-| `upstream_error`       | Indico answered in a way none of the above describes           |
+| `upstream_error`       | Indico failed otherwise (an HTTP 500 or a non-JSON body)       |
 
 A read that fails to connect, loses its connection, or meets a 502, 503 or 504
 is tried once more after half a second; `book_room` is never repeated. An empty
 listing's `note` says what to try next. `whoami` reports the token's owner,
 where the token comes from (`bearer`, `environment` or `none`) and whether the
-export API accepts it, without ever returning the token:
+export API accepts it (`ok`, `token_rejected`, `insufficient_scope`,
+`forbidden`, `unavailable` for a failure a retry may fix, or `error`), without
+ever returning the token:
 
 ```json
 {
