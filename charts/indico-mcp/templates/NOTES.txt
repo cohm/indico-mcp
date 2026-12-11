@@ -1,0 +1,26 @@
+indico-mcp {{ .Values.indicoMcp.version }} has been deployed for {{ .Values.indico.baseUrl }}
+{{- if .Values.readOnly }} (read-only: book_room hidden){{ end }}.
+
+MCP endpoint path: /mcp
+{{- if .Values.ingress.enabled }}
+
+Public URL: https://{{ .Values.ingress.host }}
+  MCP endpoint: https://{{ .Values.ingress.host }}/mcp
+{{- else }}
+
+No ingress configured. In-cluster MCP endpoint:
+  http://{{ include "indico-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/mcp
+Or port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "indico-mcp.fullname" . }} 8080:{{ .Values.service.port }}
+  # then http://127.0.0.1:8080/mcp
+{{- end }}
+
+Every request must carry the caller's own Indico token as the bearer
+(Authorization: Bearer <token>); the server verifies it against
+{{ .Values.indico.baseUrl }}/api/user/ and holds no Indico credential itself.
+
+Verify the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "indico-mcp.fullname" . }}
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+  # The test pod calls /healthz through the Service: a NetworkPolicy that
+  # admits only your MCP gateway blocks it.

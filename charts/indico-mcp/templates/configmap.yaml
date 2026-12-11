@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "indico-mcp.fullname" . }}-pixi
+  labels:
+    {{- include "indico-mcp.labels" . | nindent 4 }}
+data:
+  pixi.toml: |
+    [workspace]
+    channels = ["conda-forge"]
+    name = "indico-mcp"
+    platforms = ["linux-64", "linux-aarch64"]
+    version = "0.1.0"
+
+    [dependencies]
+    indico-mcp = "=={{ .Values.indicoMcp.version }}"
+    {{- range $name, $spec := .Values.indicoMcp.extraPixiDependencies }}
+    {{ $name | quote }} = {{ $spec | quote }}
+    {{- end }}
+  {{- if .Values.indicoMcp.pixiLockContent }}
+  pixi.lock: |
+    {{- .Values.indicoMcp.pixiLockContent | nindent 4 }}
+  {{- end }}
