@@ -23,11 +23,11 @@ switch between them per tool call.
 | `search_category_events`     | List events in a category, filtered by date range and keyword                                                                                         |
 | `get_category_contributions` | All contributions from every event in a category within a date range, in a single API call                                                            |
 | `get_event_details`          | Full event metadata including all contributions                                                                                                       |
-| `get_event_contributions`    | Paginated contributions (`items` + `pagination`): speakers, abstract, duration, track, session                                                        |
+| `get_event_contributions`    | Paginated contributions: speakers, abstract, duration in minutes, track, session                                                                      |
 | `get_event_sessions`         | Session structure with nested contributions (full agenda view)                                                                                        |
 | `search_events_by_keyword`   | Full-text search across events                                                                                                                        |
 | `list_category_info`         | Category name, parent ID, and direct subcategories with names                                                                                         |
-| `list_event_attachments`     | Paginated attachments (`items` + `pagination`) for an event or contribution                                                                           |
+| `list_event_attachments`     | Paginated attachments for an event or contribution                                                                                                    |
 | `download_attachment`        | Download an attachment file to disk given its download URL                                                                                            |
 | `get_attachment_content`     | Return an attachment inline (up to 2 MB) with its metadata; offered instead of `download_attachment` in HTTP mode and with `--read-only`              |
 | `list_room_locations`        | List known room booking sites for this instance                                                                                                       |
@@ -39,6 +39,26 @@ switch between them per tool call.
 
 All tools accept an optional `instance` parameter to select which Indico server
 to query.
+
+Every tool returns a typed result: an `outputSchema` in `tools/list`, the result
+as `structuredContent`, and the same JSON in a text block. Tools that return a
+list share one envelope:
+
+```json
+{
+  "items": [...],
+  "total": 1265,
+  "offset": 0,
+  "truncated": true,
+  "next_offset": 200,
+  "note": "Showing 200 of 1265 (offset=0). Pass offset=200 to see more."
+}
+```
+
+`items` and `truncated` are always present; `total`, `next_offset` and `note`
+appear when they apply. IDs are integers, times are ISO 8601 with the UTC offset
+(`2024-07-22T19:00:00+02:00`), durations are `duration_minutes` and file sizes
+`size_bytes`. Fields with no value are left out.
 <!-- --8<-- [end:tools] -->
 
 <!-- --8<-- [start:installation] -->
@@ -270,7 +290,7 @@ get_event_details(event_id=1574842, include_notes=False, instance="cern")
 # Category-wide contribution listings omit minutes unless explicitly requested
 get_category_contributions(category_id=72, include_notes=True, instance="cern")
 
-# Continue with paging using `pagination.next_offset`
+# Continue with paging using `next_offset`
 get_event_contributions(event_id=1234567, limit=100, offset=0, instance="cern")
 
 # Full session/agenda structure of a conference
@@ -285,7 +305,7 @@ list_category_info(category_id=0, instance="su")
 # First page of attachments for an event
 list_event_attachments(event_id=1234567, instance="cern")
 
-# Continue with paging using `pagination.next_offset`
+# Continue with paging using `next_offset`
 list_event_attachments(event_id=1234567, limit=100, offset=0, instance="cern")
 
 # List attachments for a specific contribution
