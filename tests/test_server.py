@@ -58,7 +58,7 @@ async def test_get_event_contributions_pagination(monkeypatch):
         "offset": 2,
         "truncated": True,
         "next_offset": 4,
-        "note": "Showing 2 of 5 (offset=2). Pass offset=4 to see more.",
+        "note": "Showing 2 of 5 contributions (offset=2). Pass offset=4 to see more.",
     }
 
     last = await server.get_event_contributions(1, limit=2, offset=4)
@@ -98,7 +98,7 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
             ],
         },
     )
-    result = await server.get_category_contributions(5, limit=9999)
+    result = await server.get_category_contributions(5, limit=200)
     assert result.model_dump(mode="json") == {
         "items": [
             {
@@ -109,13 +109,15 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
                 "event_start": "2026-01-02",
             }
         ],
+        "total": 1,
         "offset": 0,
         "truncated": False,
     }
     resource, params = fake.calls[0]
     assert resource == "categ/5"
     assert params["detail"] == "contributions"
-    assert params["limit"] == 500
+    # Events are read in batches; limit counts contributions.
+    assert (params["limit"], params["offset"]) == (server._CATEGORY_EVENT_BATCH, 0)
 
 
 async def test_get_category_contributions_explains_missing_scope(monkeypatch):
@@ -274,8 +276,10 @@ async def test_find_events_by_title_uses_title_search_then_event_export():
     assert [(e.id, e.category_id) for e in result.items] == [(2, 6725), (1, 7)]
     assert result.truncated is False
     assert result.note is None
+    # One match more than the limit tells a full last page from a truncated one.
     assert dict(search.calls.last.request.url.params) == {
-        "limit": "5",
+        "limit": "6",
+        "offset": "0",
         "order": "start",
         "descending": "yes",
     }
@@ -343,7 +347,8 @@ async def test_search_events_by_keyword_uses_search_api_pages():
     result = await server.search_events_by_keyword("higgs", limit=3)
 
     assert [e.id for e in result.items] == [11, 12, 13]
-    assert result.truncated is False
+    # The search API reports 4 matches in all.
+    assert (result.total, result.truncated, result.next_offset) == (4, True, 3)
     assert [dict(c.request.url.params) for c in search.calls] == [
         {"q": "higgs", "type": "event", "page": "1"},
         {"q": "higgs", "type": "event", "page": "2"},
@@ -365,7 +370,7 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
     result = await server.search_events_by_keyword("higgs", limit=2)
 
     assert [e.id for e in result.items] == [5]
-    assert legacy.calls.last.request.url.params["limit"] == "2"
+    assert legacy.calls.last.request.url.params["limit"] == "3"
 
 
 @respx.mock

@@ -160,6 +160,7 @@ def normalize_session(
         "room": raw.get("roomFullname") or raw.get("room") or None,
         "conveners": conveners or None,
         "contributions": contributions or None,
+        "contribution_count": len(contributions),
     }
     if include_note and raw.get("note"):
         session["note"] = normalize_note(raw["note"]) or None
@@ -383,8 +384,14 @@ class EventDetails(Event):
     """An event with its contributions."""
 
     contributions: list[Contribution] = Field(
-        default_factory=list, description="The event's contributions."
+        default_factory=list,
+        description="The event's first contributions, up to `contribution_limit`.",
     )
+    contribution_count: int | None = _optional("How many contributions the event has.")
+    contributions_truncated: bool | None = _optional(
+        "True when `contributions` does not list them all."
+    )
+    next_step: str | None = _optional("How to get the contributions not listed.")
 
 
 class Session(_Result):
@@ -398,6 +405,11 @@ class Session(_Result):
     room: str | None = _optional("Room.")
     conveners: list[str] | None = _optional("Convener names.")
     contributions: list[Contribution] | None = _optional("Contributions in this block.")
+    contribution_count: int | None = _optional("How many contributions the block has.")
+    contributions_truncated: bool | None = _optional(
+        "True when `contributions` lists only the first of them, to stay under the "
+        "result size limit; get_event_contributions pages through them all."
+    )
     note: Note | None = _optional("Built-in minutes, when requested.")
 
 

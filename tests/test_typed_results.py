@@ -197,14 +197,14 @@ async def test_search_category_events_announces_a_full_page():
     )
     async with Client(server.app) as c:
         full = await c.call_tool(
-            "search_category_events", {"category_id": 6725, "limit": 2}
+            "search_category_events", {"category_id": 6725, "limit": 1}
         )
         partial = await c.call_tool(
             "search_category_events", {"category_id": 6725, "limit": 3}
         )
 
     assert full.structured_content["truncated"] is True
-    assert "raise `limit`" in full.structured_content["note"]
+    assert "Pass offset=1" in full.structured_content["note"]
     assert partial.structured_content["truncated"] is False
     assert partial.structured_content["total"] == 2
 

@@ -168,6 +168,7 @@ def test_normalize_session_nests_contributions():
         "title": "Morning",
         "conveners": ["Doe, Jane"],
         "contributions": [{"id": 1, "title": "Talk"}],
+        "contribution_count": 1,
     }
 
 
