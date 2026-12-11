@@ -1172,6 +1172,9 @@ async def get_category_contributions(
     # are put in event ID order, so the scan reads each event once, in the same
     # order on every call.
     seen_events: set[str] = set()
+    # Start time of the first run of ties that filled a whole batch: it cannot
+    # be held back, so the next batch may skip some of its events.
+    crowded_start: dict[str, Any] | None = None
     # Whether any event came with a contributions list, even an empty one: an
     # export that withholds the detail leaves the key out altogether.
     detail_given = False
@@ -1193,7 +1196,10 @@ async def get_category_contributions(
         events = extract_results(data)
         full_batch = len(events) == _CATEGORY_EVENT_BATCH
         if full_batch:
-            events = _without_trailing_tie(events)
+            held = _without_trailing_tie(events)
+            if len(held) == len(events) and crowded_start is None:
+                crowded_start = events[-1].get("startDate") or {}
+            events = held
         events_read += len(events)
         for event in _ties_by_id(events):
             if str(event.get("id")) in seen_events:
@@ -1233,26 +1239,40 @@ async def get_category_contributions(
     ]
     # The batch cap stopped the scan: later events exist but no offset reaches them.
     capped = not exhausted and len(rows) < wanted
+    notes = []
+    if capped:
+        notes.append(
+            f"Only the first {events_read} events of the category are read per "
+            "call; narrow the date range (from_date/to_date) to reach later events."
+        )
+    elif not rows and events_read > 0:
+        notes.append(
+            f"The category's {events_read} events in this date range have no "
+            "contributions. get_event_details shows an event's own description "
+            "and notes."
+        )
+    if crowded_start is not None:
+        when = " ".join(
+            str(crowded_start[k])
+            for k in ("date", "time", "tz")
+            if crowded_start.get(k)
+        )
+        notes.append(
+            f"{_CATEGORY_EVENT_BATCH} or more events start at {when or 'one time'}, "
+            "and Indico orders them differently per request, so some of them may be "
+            "missing here or repeated across pages. Narrow from_date/to_date to that day and list its events "
+            "with search_category_events, then read each with get_event_contributions."
+        )
     return ListResult[CategoryContribution](
         **_page(
             window,
             offset,
             what="contributions",
-            total=len(rows) if exhausted else None,
+            # A crowded run may have lost events, so no total is exact then.
+            total=len(rows) if exhausted and crowded_start is None else None,
             more=len(rows) > offset + limit,
-            incomplete=capped,
-            extra_note=(
-                f"Only the first {events_read} events of the category are read per "
-                "call; narrow the date range (from_date/to_date) to reach later events."
-            )
-            if capped
-            else (
-                f"The category's {events_read} events in this date range have no "
-                "contributions. get_event_details shows an event's own description "
-                "and notes."
-            )
-            if not rows and events_read > 0
-            else None,
+            incomplete=capped or crowded_start is not None,
+            extra_note=" ".join(notes) or None,
             empty_hint="The category has no events in this date range: widen "
             "from_date/to_date, or check category_id with search_categories.",
         )
@@ -1265,7 +1285,8 @@ def _without_trailing_tie(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     The export orders by start time alone, and the run may continue past the
     batch, in another order on the next request; held back, it is read whole by
     the next batch, which starts where the run does. A run that fills the batch
-    cannot be held back and is kept.
+    cannot be held back and is kept; the caller flags the listing as incomplete,
+    as the next batch may skip some of the run's events.
     """
     last_start = events[-1].get("startDate")
     kept = len(events)

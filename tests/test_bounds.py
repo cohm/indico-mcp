@@ -530,7 +530,9 @@ async def test_keyword_search_continues_after_hits_the_export_dropped():
 @respx.mock
 @pytest.mark.usefixtures("mcp_env")
 async def test_category_of_exactly_the_events_read_is_not_reported_incomplete():
-    n_events = server._CATEGORY_EVENT_BATCH * server._MAX_CATEGORY_EVENT_BATCHES
+    # Each full batch holds back its last event, which may tie with the next
+    # batch's first, so the batches cover one event fewer each.
+    n_events = (server._CATEGORY_EVENT_BATCH - 1) * server._MAX_CATEGORY_EVENT_BATCHES
 
     def events(request: httpx.Request) -> httpx.Response:
         offset = int(request.url.params.get("offset", 0))
@@ -538,7 +540,15 @@ async def test_category_of_exactly_the_events_read_is_not_reported_incomplete():
         return export(
             [
                 # One contribution in the first event, so the scan has something to show.
-                {"id": str(e), "contributions": [{"id": "1"}] if e == 0 else []}
+                {
+                    "id": str(e),
+                    "startDate": {
+                        "date": "2024-07-17",
+                        "time": f"{e:05d}",
+                        "tz": "UTC",
+                    },
+                    "contributions": [{"id": "1"}] if e == 0 else [],
+                }
                 for e in range(offset, min(offset + limit, n_events))
             ]
         )
@@ -638,21 +648,6 @@ async def test_category_contribution_pages_keep_one_order_across_calls(monkeypat
     )
 
     assert [c["event_id"] for c in items] == list(range(len(TIED_STARTS)))
-
-
-@respx.mock
-@pytest.mark.usefixtures("mcp_env")
-async def test_category_batch_of_one_start_time_still_advances(monkeypatch):
-    # A run of tied events fills a whole batch, so it cannot be held back for
-    # the next one; the scan takes it and moves on.
-    monkeypatch.setattr(server, "_CATEGORY_EVENT_BATCH", 2)
-    respx.get(f"{BASE}/export/categ/5.json").mock(side_effect=tied_category)
-
-    result = await call("get_category_contributions", {"category_id": 5, "limit": 200})
-
-    ids = [c["event_id"] for c in result.structured_content["items"]]
-    assert len(ids) == len(set(ids))
-    assert result.structured_content["truncated"] is False
 
 
 @respx.mock

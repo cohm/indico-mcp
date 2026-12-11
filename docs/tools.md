@@ -54,7 +54,13 @@ and Indico orders events by start time (or search relevance) alone, breaking
 ties differently per request. An event tied with another can therefore be
 repeated or skipped where two pages meet, and a page with more to come says so
 in its `note`. `get_category_contributions` reads events in batches itself and
-breaks ties on event ID, so its pages keep one order and miss nothing.
+breaks ties on event ID, so its pages keep one order. Two exceptions remain:
+when 50 or more events start at the same moment, the run cannot be read whole,
+so some of those events may be missing or repeated, and the page says so with
+`truncated: true` and a `note` naming the start time. And Indico applies the
+batch limit before it drops the events the token cannot see, so with restricted
+events in the category the scan can stop early
+([#46](https://github.com/cohm/indico-mcp/issues/46)).
 
 Every result is bounded. Listings take a `limit` (at most 200, lower for some
 tools) and an `offset` (at most 100000), and a page is also cut short to keep
