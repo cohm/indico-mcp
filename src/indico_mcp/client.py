@@ -40,14 +40,24 @@ _OAUTH_ERROR_RE = re.compile(r"OAuth error: ([a-z_]+)(?::\s*([^<]*))?")
 # tried once more after this pause (AF guide E3). Writes are never repeated.
 _RETRY_DELAY_SECONDS = 0.5
 # Failures to connect, or a connection lost mid-exchange: a repeat may succeed.
+# ReadError and WriteError are a reset socket, typically a keep-alive
+# connection Indico's side has already closed.
 # A read timeout is not among them: the call has already waited its full timeout.
 _RETRYABLE_ERRORS = (
     httpx.ConnectError,
     httpx.ConnectTimeout,
     httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
 )
 # Gateway answers in front of Indico while it restarts or is overloaded.
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
+
+# A read retried after a failed connect waits at most two connects, the pause
+# and one read timeout: 2 * 5 + 0.5 + 15 = 25.5 s, under the 30 s a gateway
+# such as the AF MCP broker allows a tool call by default. The read timeout
+# bounds each wait for data, not the whole response.
+_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
@@ -207,7 +217,7 @@ class IndicoClient:
             headers={"Accept": "application/json"},
             cookies=refuse_all_cookies(),
             follow_redirects=True,
-            timeout=30.0,
+            timeout=_TIMEOUT,
         )
 
     def _auth_headers(self) -> dict[str, str]:

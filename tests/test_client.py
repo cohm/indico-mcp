@@ -4,7 +4,12 @@ import httpx
 import pytest
 import respx
 
-from indico_mcp.client import FileTooLargeError, IndicoClient, IndicoError
+from indico_mcp.client import (
+    _RETRY_DELAY_SECONDS,
+    FileTooLargeError,
+    IndicoClient,
+    IndicoError,
+)
 from indico_mcp.config import InstanceConfig
 
 BASE = "https://indico.example"
@@ -733,11 +738,13 @@ READ_PATHS = [p for p in REQUEST_PATHS if p.id in {"export", "api", "get"}]
     [
         httpx.ConnectError("reset"),
         httpx.RemoteProtocolError("closed"),
+        httpx.ReadError("reset by peer"),
+        httpx.WriteError("broken pipe"),
         httpx.Response(502),
         httpx.Response(503),
         httpx.Response(504),
     ],
-    ids=["connect", "closed", "502", "503", "504"],
+    ids=["connect", "closed", "read-reset", "write-reset", "502", "503", "504"],
 )
 async def test_a_read_is_retried_once_after_a_transient_failure(
     client, method, url, call, first, monkeypatch
@@ -787,7 +794,14 @@ async def test_a_read_is_not_retried_when_a_repeat_would_not_help(
 
 @respx.mock
 @pytest.mark.parametrize(
-    "first", [httpx.ConnectError("reset"), httpx.Response(503)], ids=["connect", "503"]
+    "first",
+    [
+        httpx.ConnectError("reset"),
+        httpx.ReadError("reset by peer"),
+        httpx.WriteError("broken pipe"),
+        httpx.Response(503),
+    ],
+    ids=["connect", "read-reset", "write-reset", "503"],
 )
 async def test_a_booking_is_never_retried(client, first, monkeypatch):
     # A repeated POST could create a second booking (AF guide E3, A2).
@@ -798,6 +812,17 @@ async def test_a_booking_is_never_retried(client, first, monkeypatch):
     with pytest.raises(IndicoError):
         await client.post_form("roomBooking/bookRoom.json")
     assert route.call_count == 1
+
+
+def test_a_retried_read_fits_under_a_gateway_tool_timeout(client):
+    # One read with its retry, worst case: a connect timeout, the pause, then
+    # a second connect and a full read timeout. That must stay under the 30 s
+    # a gateway such as the AF MCP broker gives a tool call by default.
+    timeout = client._http.timeout
+    assert timeout.connect is not None
+    assert timeout.read is not None
+    worst = 2 * timeout.connect + _RETRY_DELAY_SECONDS + timeout.read
+    assert worst < 30
 
 
 async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
