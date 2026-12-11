@@ -8,10 +8,10 @@ These helpers flatten it into clean dicts that are easy for agents to work with.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 
 def _date_str(d: dict[str, Any] | str | None) -> str | None:
@@ -266,6 +266,15 @@ def _optional(description: str) -> Any:
     return Field(default=None, description=description, exclude_if=_is_none)
 
 
+def _int_if_numeric(value: object) -> object:
+    return int(value) if isinstance(value, str) and value.isdigit() else value
+
+
+# A contribution's ID within its event: a number ("1502" in the export), or a
+# legacy string such as "s5t3" on events imported from old Indico versions.
+ContributionId = Annotated[int | str, BeforeValidator(_int_if_numeric)]
+
+
 class _Result(BaseModel):
     """Base for result models: a field Indico adds is a test failure, not a leak."""
 
@@ -322,16 +331,20 @@ class Attachment(_Result):
     link_url: str | None = _optional("Target URL (links only).")
     folder: str | None = _optional("Title of the folder holding it.")
     event_id: int | None = _optional("Event it belongs to.")
-    contribution_id: int | None = _optional("Contribution it belongs to.")
+    contribution_id: ContributionId | None = _optional("Contribution it belongs to.")
     contribution_title: str | None = _optional("Title of that contribution.")
-    subcontribution_id: int | None = _optional("Subcontribution it belongs to.")
+    subcontribution_id: ContributionId | None = _optional(
+        "Subcontribution it belongs to."
+    )
     subcontribution_title: str | None = _optional("Title of that subcontribution.")
 
 
 class Contribution(_Result):
     """A talk or other contribution in an event."""
 
-    id: int = Field(description="Contribution number within its event.")
+    id: ContributionId = Field(
+        description="Contribution ID within its event: a number, or a legacy string."
+    )
     title: str | None = _optional("Title.")
     type: str | None = _optional("Contribution type, e.g. 'Plenary talk'.")
     url: str | None = _optional("Link to the contribution in Indico.")

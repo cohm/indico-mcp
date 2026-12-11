@@ -138,3 +138,14 @@ class TestTypedResultsOnIndico:
         data = result.structured_content
         assert data["total"] > len(data["items"])
         assert data["truncated"] is True
+
+    async def test_category_contributions_of_old_events(self, mcp):
+        # The oldest Conferences events, imported from early Indico versions,
+        # carry legacy contribution IDs such as "s5t3".
+        result = await mcp.call_tool(
+            "get_category_contributions",
+            {"category_id": CONFERENCES_CATEGORY_ID, "limit": 20},
+        )
+        items = result.structured_content["items"]
+        assert items
+        assert all(isinstance(c["id"], int | str) for c in items)
