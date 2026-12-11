@@ -151,13 +151,13 @@ def _credential_hint(instance: InstanceConfig) -> str:
     """Advice appended to token errors: how this caller gets a working token.
 
     Over HTTP the token is the caller's own, issued through their MCP client
-    or the portal that brokers it, so the server's environment is not theirs
+    or a gateway that brokers it, so the server's environment is not theirs
     to change. In stdio mode the token comes from the server's environment.
     """
     if _bearer_auth:
         return (
-            "Your Indico token comes from your MCP client: re-link your Indico "
-            "account in the AF portal or in your MCP client to get a fresh one."
+            "Re-link or re-authorise your Indico account in your MCP client or "
+            "gateway, or send a valid Indico token as the bearer."
         )
     return (
         f"Set {instance.token_env} to a 'Classic API' token created at "
