@@ -8,6 +8,7 @@ category) is public on indico.cern.ch, so no token is needed there.
 """
 
 import os
+import re
 
 import pytest
 from fastmcp import Client
@@ -22,7 +23,7 @@ E2E_TOKEN = os.environ.get("INDICO_E2E_TOKEN")
 
 pytestmark = pytest.mark.slow
 
-ICHEP_2024_ID = "1291157"
+ICHEP_2024_ID = 1291157
 CONFERENCES_CATEGORY_ID = 6725
 
 
@@ -101,3 +102,39 @@ class TestListCategoryInfoOnIndico:
     async def test_missing_category_is_an_error(self, mcp):
         with pytest.raises(ToolError, match="Category 99999999 not found"):
             await mcp.call_tool("list_category_info", {"category_id": 99999999})
+
+
+ISO_WITH_OFFSET = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+
+
+class TestTypedResultsOnIndico:
+    async def test_ichep_contributions_page_is_typed_and_paged(self, mcp):
+        result = await mcp.call_tool(
+            "get_event_contributions",
+            {"event_id": ICHEP_2024_ID, "limit": 5, "include_notes": False},
+        )
+        page = result.structured_content
+        assert len(page["items"]) == 5
+        assert page["total"] > 1000
+        assert (page["truncated"], page["next_offset"]) == (True, 5)
+        for contribution in page["items"]:
+            assert isinstance(contribution["id"], int)
+            assert ISO_WITH_OFFSET.match(contribution["start"])
+            assert isinstance(contribution["duration_minutes"], int)
+
+    async def test_attachments_of_one_contribution(self, mcp):
+        # Contribution 1502 is the ICHEP 2024 conference summary.
+        result = await mcp.call_tool(
+            "list_event_attachments",
+            {"event_id": ICHEP_2024_ID, "contribution_id": 1502},
+        )
+        items = result.structured_content["items"]
+        assert items
+        assert all(a["contribution_id"] == 1502 for a in items)
+        assert all(a["size_bytes"] > 0 for a in items if a["type"] == "file")
+
+    async def test_category_search_reports_its_total(self, mcp):
+        result = await mcp.call_tool("search_categories", {"query": "ATLAS"})
+        data = result.structured_content
+        assert data["total"] > len(data["items"])
+        assert data["truncated"] is True
