@@ -21,28 +21,28 @@ outputs changed shape in #20, #21 and #22.
   `browse_category`, `get_category_contributions`, `search_category_events`,
   `get_event_contributions`, `get_event_sessions`, `search_events_by_keyword`,
   `list_event_attachments`, `search_rooms`, `find_available_rooms`,
-  `get_room_reservations`) returns one envelope,
-  `{items, total?, offset, truncated, next_offset?, note?}`, instead of a bare
-  list. The nested `pagination` object is gone: `pagination.has_more` is now
-  `truncated`, `pagination.next_offset` is now `next_offset`, and `returned` and
-  `limit` were dropped.
-- Listings return one page, not everything. Follow `next_offset` for more. A
-  page is also cut at 50,000 bytes of JSON, and then `truncated` is true and
-  `note` names the offset to continue from.
+  `get_room_reservations`) used to return a bare list and now returns one
+  envelope, `{items, total?, offset, truncated, next_offset?, note?}`. The
+  nested `pagination` object is gone: `pagination.has_more` is now `truncated`,
+  `pagination.next_offset` is now `next_offset`, and `returned` and `limit` were
+  dropped.
+- Listings used to return everything; they now return one page. Follow
+  `next_offset` for more. A page is also cut at 50,000 bytes of JSON, and then
+  `truncated` is true and `note` names the offset to continue from.
 - Some default `limit`s are lower: `get_event_contributions` from 200 to 50, and
-  `get_category_contributions` from 200 to 100 (its `limit` now counts
-  contributions, not events). `search_rooms`, `find_available_rooms` and
+  `get_category_contributions` from 200 to 100 (its `limit` used to count events
+  and now counts contributions). `search_rooms`, `find_available_rooms` and
   `get_room_reservations` had no limit and now return 50 by default.
-- `get_event_details` returns the first 20 contributions by default instead of
-  all of them. Set `contribution_limit` (0 to 200) to change that, or page with
-  `get_event_contributions`. `get_event_sessions` returns 20 session blocks by
-  default.
+- `get_event_details` used to return all contributions; it now returns the first
+  20 by default. Set `contribution_limit` (0 to 200) to change that, or page
+  with `get_event_contributions`. `get_event_sessions` returns 20 session blocks
+  by default.
 - Renamed fields: `size` is now `size_bytes` (attachments,
   `download_attachment`, `get_attachment_content`); a contribution's `duration`
-  is now `duration_minutes`; `list_category_info`'s export fallback reports
-  `event_count` instead of `count`.
-- `list_category_info` no longer returns `description` or `url`; it reads
-  Indico's `/category/<id>/info` instead of the REST API's category record.
+  is now `duration_minutes`; `list_category_info`'s export fallback's `count` is
+  now `event_count`.
+- `list_category_info` no longer returns `description` or `url`. It used to read
+  the REST API's category record and now reads Indico's `/category/<id>/info`.
 - Contributions report their session as `session_title`. Indico 3 exports the
   session's title, which used to land in `session_id`. Contributions also gain
   `type` and `url`.
@@ -53,11 +53,10 @@ outputs changed shape in #20, #21 and #22.
   (`{"results": {"reservationID": ...}}`); it now returns `reservation_id` at
   the top level, and includes the raw reply (`indico_response`) only when it
   carries no reservation ID.
-- `list_room_locations` returns `locations: []` with a `next_step` when no
-  locations are known, instead of failing.
-- `discover_rooms` returns an object,
-  `{cache_path, room_count, locations: [{location, room_count}], errors}`,
-  instead of a text summary.
+- When no locations are known, `list_room_locations` used to fail; it now
+  returns `locations: []` with a `next_step`.
+- `discover_rooms` used to return a text summary and now returns an object,
+  `{cache_path, room_count, locations: [{location, room_count}], errors}`.
 - IDs are integers (`"1291157"` is now `1291157`). A contribution ID from an
   event imported from an early Indico version stays a string (`"s5t3"`).
 - Times carry their UTC offset: `"2024-07-22T19:00:00 (Europe/Zurich)"` is now
@@ -65,9 +64,9 @@ outputs changed shape in #20, #21 and #22.
 
 ### Breaking changes to tool arguments
 
-- `limit` and `offset` are bounded in each tool's input schema, and a value
-  outside the bounds is a schema error instead of being clamped. Most listings
-  allow `limit` up to 200 (`MAX_LIMIT`); `find_events_by_title` and
+- `limit` and `offset` are bounded in each tool's input schema. A value outside
+  the bounds used to be clamped and is now a schema error. Most listings allow
+  `limit` up to 200 (`MAX_LIMIT`); `find_events_by_title` and
   `search_events_by_keyword` allow up to 100. `offset` allows up to 100000.
 - `from_date` and `to_date` must be `YYYY-MM-DD`. Times and datetimes are
   checked the same way, and `book_room` and `get_room_reservations` refuse a
