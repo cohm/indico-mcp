@@ -32,11 +32,26 @@ src = "tbump.toml"
 # its version.current attribute bumped anyway.
 search = "Bump version: {current_version} → "
 
-# Helm chart: not added yet. When charts/indico-mcp lands, add [[file]]
-# entries here for its Chart.yaml `appVersion: "{current_version}"` and
-# `version: {current_version}`, so the chart's version moves in lockstep with
-# the package (Flux only repackages a chart when Chart.yaml's `version`
-# changes).
+# Helm chart: track the indico-mcp app version the chart deploys, and keep the
+# chart's own `version` in lockstep too -- Flux's default ChartVersion
+# reconcile strategy only repackages the chart when Chart.yaml's `version`
+# changes, so if it's left to drift independently, template changes silently
+# stop being picked up.
+[[file]]
+src = "charts/indico-mcp/Chart.yaml"
+search = 'appVersion: "{current_version}"'
+
+[[file]]
+src = "charts/indico-mcp/Chart.yaml"
+search = 'version: {current_version}'
+
+[[file]]
+src = "charts/indico-mcp/values.yaml"
+search = 'version: "{current_version}"'
+
+[[file]]
+src = "charts/indico-mcp/README.md"
+search = '`{current_version}`'
 
 [[field]]
 # the name of the field
