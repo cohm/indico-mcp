@@ -118,12 +118,24 @@ or the model's context:
   example 500 events per `get_category_contributions` call). Attachments come
   back inline only up to 2 MB.
 - **Concurrency.** Each caller (Indico user ID) may have 4 tool calls running at
-  once, and each server process 16 across all callers. A call that waits more
-  than 5 s for a slot is refused with `[rate_limited]` and a message saying to
-  retry. Over stdio only the process-wide 16 applies.
-- **Retries.** A read that fails to connect, loses its connection, or meets a
-  502, 503 or 504 is tried once more after 0.5 s. `book_room` is never repeated.
-- **Timeouts.** Indico requests time out after 30 s, token checks after 10 s.
+  once, and each server process 16 across all callers. A call waits for both
+  slots under one deadline of 5 s in total; if it has not got both by then, it
+  is refused with `[rate_limited]` and a message saying to retry with fewer
+  calls in parallel. Excess calls are refused rather than queued without bound.
+  A slow tool (for example `get_category_contributions`, which makes up to 11
+  Indico requests) holds its slot for as long as it runs, so an agent that fires
+  more than 4 such calls at once should expect refusals. Over stdio only the
+  process-wide 16 applies.
+- **Retries.** A read that fails to connect, loses its connection (a reset
+  socket, `ReadError` or `WriteError`, or a connection closed mid-answer), or
+  meets a 502, 503 or 504 is tried once more after 0.5 s. A read timeout is not
+  retried. Only reads (HTTP GET) are retried; `book_room` is never repeated.
+- **Timeouts.** Indico requests time out after 5 s to connect and 15 s waiting
+  for data; token checks after 10 s. A read retried after a failed connect thus
+  takes at most 2 × 5 + 0.5 + 15 = 25.5 s, under the 30 s the AF MCP broker
+  allows a backend tool call by default (`timeout_seconds` in its service list).
+  A tool that makes several Indico requests can still take longer than that, and
+  a gateway with a shorter tool timeout cuts such calls off.
 
 ## Logs
 
