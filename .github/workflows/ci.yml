@@ -93,17 +93,13 @@ jobs:
       #   if: matrix.python-version == '3.13'
       #   run: pixi run -e ${{ matrix.pixi-environment }} test-docstrings
 
-      # Uploads must not fail the job until the repository has a
-      # CODECOV_TOKEN secret (cohm/indico-mcp#16).
       - name: Upload coverage report
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1.2.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
