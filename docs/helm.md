@@ -25,9 +25,8 @@ the rucio-mcp and ami-mcp charts.
 
     The chart installs indico-mcp from conda-forge, so it can only deploy a
     version that has been released to PyPI and built by the conda-forge
-    feedstock (the recipe in
-    `recipe/recipe.yaml`
-    goes to conda-forge/staged-recipes after the first PyPI release).
+    feedstock (submitted in
+    [conda-forge/staged-recipes#36091](https://github.com/conda-forge/staged-recipes/pull/36091)).
 
 ## Prerequisites
 
