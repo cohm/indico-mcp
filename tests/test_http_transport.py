@@ -256,7 +256,11 @@ async def test_the_503_body_is_generic_and_the_detail_only_logged(
     assert fake_indico.url not in resp.text
     assert "/api/user/" not in resp.text
     assert resp.json()["error_description"]
-    assert f"{fake_indico.url}/api/user/" in caplog.records[0].getMessage()
+    assert any(
+        "Token check failed" in r.getMessage()
+        and f"{fake_indico.url}/api/user/" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 async def test_a_non_ascii_bearer_is_401_without_asking_indico(
@@ -270,6 +274,7 @@ async def test_a_non_ascii_bearer_is_401_without_asking_indico(
             f"{indico_mcp_url}/mcp", json=INITIALIZE, headers=headers
         )
     assert resp.status_code == 401
+    assert resp.headers["www-authenticate"].startswith('Bearer error="invalid_token"')
     assert fake_indico.user_lookups == 0
 
 
