@@ -121,9 +121,72 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
 
 
 async def test_get_category_contributions_explains_missing_scope(monkeypatch):
-    use_fake(monkeypatch, {"count": 3, "results": [{"id": "7", "contributions": []}]})
+    # Events without a contributions list at all: the detail was withheld.
+    use_fake(monkeypatch, {"count": 3, "results": [{"id": "7"}]})
     with pytest.raises(ToolError, match="legacy_api"):
         await server.get_category_contributions(5)
+
+
+async def test_get_category_contributions_of_talkless_events_is_empty(monkeypatch):
+    # Events whose contribution lists are empty simply have no talks.
+    use_fake(monkeypatch, {"count": 1, "results": [{"id": "7", "contributions": []}]})
+    page = await server.get_category_contributions(5)
+    assert page.items == []
+    assert page.note is not None
+    assert "no contributions" in page.note
+    assert "get_event_details" in page.note
+
+
+async def test_browse_category_does_not_list_the_category_itself(monkeypatch):
+    use_fake(
+        monkeypatch,
+        {
+            "count": 3,
+            "results": [
+                {"id": "1", "categoryId": 5, "category": "Leaf"},
+                {"id": "2", "categoryId": 5, "category": "Leaf"},
+                {"id": "3", "categoryId": 6, "category": "Child"},
+            ],
+        },
+    )
+    page = await server.browse_category(5)
+    assert [c.id for c in page.items] == [6]
+
+
+async def test_browse_category_of_a_leaf_lists_nothing(monkeypatch):
+    use_fake(
+        monkeypatch,
+        {"count": 1, "results": [{"id": "1", "categoryId": 5, "category": "Leaf"}]},
+    )
+    page = await server.browse_category(5)
+    assert page.items == []
+    assert page.note is not None
+    assert "search_category_events" in page.note
+
+
+async def test_stdio_list_room_locations_without_any_gives_a_next_step(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
+    async with Client(server.app) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.structured_content["locations"] == []
+    assert "discover_rooms" in result.structured_content["next_step"]
+
+
+async def test_an_empty_rooms_cache_does_not_hide_configured_locations(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Main Building")
+    monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
+    (tmp_path / "default_rooms.json").write_text(
+        '{"instance": "default", "updated": "2026-01-01", "locations": {}}'
+    )
+    async with Client(server.app) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.structured_content["locations"] == ["Main Building"]
 
 
 async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
@@ -177,6 +240,8 @@ async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
     async with Client(server.app) as c:
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert result.structured_content["content_included"] is True
+    # Absent rather than null when there is nothing to do instead.
+    assert "next_step" not in result.structured_content
     assert route.calls.last.request.headers["Authorization"] == "Bearer indp_mine"
 
 
@@ -563,3 +628,18 @@ async def test_search_events_by_keyword_empty_pages_stop_at_cap():
 
     assert search.call_count == server._MAX_SEARCH_PAGES
     assert result.items == []
+
+
+async def test_no_text_names_a_classic_api_read_and_write_scope(monkeypatch):
+    # Indico's scopes are "Classic API (read only)" and "Classic API (write
+    # only)"; booking needs both.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.set_read_only(False)
+    async with Client(server.app) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+        instructions = c.instructions or ""
+    texts = [instructions, *(t.description or "" for t in tools.values())]
+    assert not [t for t in texts if "read and write" in t]
+    booking = tools["book_room"].description or ""
+    assert "write:legacy_api" in booking
+    assert "read:legacy_api" in booking

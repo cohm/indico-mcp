@@ -149,7 +149,7 @@ pixi run pre-commit-install
 - Reads go through the export API (`/export/<resource>.json`), which needs a
   token with the `read:legacy_api` scope ("Classic API" token types; the
   "Everything" types do not grant it). Writes (`book_room`) need
-  `write:legacy_api`.
+  `write:legacy_api` ("Classic API (write only)") in addition.
 - Some tools call Indico web endpoints (`/category/search`, `/search/api/...`,
   `/category/<id>/info`, attachment downloads), which need `read:everything` for
   protected content.

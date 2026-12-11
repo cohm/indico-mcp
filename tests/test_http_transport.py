@@ -30,7 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from indico_mcp import server
+from indico_mcp import observability, server
 from indico_mcp.auth import IndicoTokenVerifier
 from indico_mcp.client import IndicoClient
 from indico_mcp.config import Config, InstanceConfig
@@ -395,7 +395,6 @@ async def test_get_attachment_content_returns_the_file_inline(
         "size_bytes": len(PDF_BYTES),
         "url": url,
         "content_included": True,
-        "next_step": None,
     }
     [block] = [b for b in result.content if b.type == "resource"]
     assert block.resource.mime_type == "application/pdf"
@@ -658,17 +657,10 @@ async def test_the_request_id_reaches_every_line_of_the_request(
         indico_mcp_url, "get_event_details", {"event_id": 42}, "r-3"
     )
     entries = _entries(json_log)
-    tool_call = next(e for e in entries if e["event"] == "tool.call")
-    # The tool's own Indico request, logged by httpx inside the call.
-    indico_request = next(
-        e
-        for e in entries
-        if e["logger"] == "httpx" and "/export/event/42" in e["event"]
-    )
-    access = [e for e in entries if e["event"] == "http.request"]
-    assert tool_call["request_id"] == indico_request["request_id"] == "r-3"
-    assert access
-    assert {e["request_id"] for e in access} == {"r-3"}
+    events = {e["event"] for e in entries}
+    # The server's own lines: one for the tool call, one per HTTP request.
+    assert {"tool.call", "http.request"} <= events
+    assert {e.get("request_id") for e in entries} == {"r-3"}
 
 
 async def test_no_log_line_ever_carries_the_token(indico_mcp_url, json_log):
@@ -683,6 +675,23 @@ async def test_no_log_line_ever_carries_the_token(indico_mcp_url, json_log):
     assert text
     assert GOOD not in text
     assert "revoked-token" not in text
+
+
+async def test_no_log_line_ever_carries_the_arguments(indico_mcp_url, json_log):
+    # Even with every library at DEBUG beforehand (as FASTMCP_LOG_LEVEL=DEBUG
+    # sets fastmcp's) and the root raised to DEBUG afterwards, neither the
+    # MCP layers' argument dumps nor httpx's Indico URLs reach the log.
+    for name in ("fastmcp", "mcp", "httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    observability.configure_logging(json_log)
+    logging.getLogger().setLevel(logging.DEBUG)
+    query = "zebra-quokka-7731"
+    await _call_with_request_id(
+        indico_mcp_url, "search_categories", {"query": query}, "r-6"
+    )
+    text = json_log.getvalue()
+    assert '"tool.call"' in text
+    assert query not in text
 
 
 async def test_a_successful_health_probe_writes_no_line(indico_mcp_url, json_log):

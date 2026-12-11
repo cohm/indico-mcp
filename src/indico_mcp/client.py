@@ -27,8 +27,10 @@ from .errors import ErrorCategory
 _ParamValue = str | int | float | bool | None
 
 # How much of a download's error body is read: enough for Indico's OAuth error
-# page or JSON error, while a large error body stays unread.
-_MAX_ERROR_BODY = 64 * 1024
+# page or JSON error, while a large error body stays unread. The HTML page puts
+# "OAuth error: ..." near its end; on indico.cern.ch the page is ~95 KB with
+# the message at ~92 KB.
+_MAX_ERROR_BODY = 256 * 1024
 
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
@@ -49,11 +51,13 @@ _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
-# The token types on <indico-url>/user/tokens/ that grant each legacy scope.
-# The "Everything" types grant neither, so /export/ refuses them.
+# How <indico-url>/user/tokens/ labels each legacy scope. The "Everything"
+# scopes grant neither, so /export/ refuses them. A write (booking) also reads,
+# so it needs both.
 _SCOPE_TOKEN_TYPES = {
-    "read:legacy_api": "'Classic API (read only)' or 'Classic API (read and write)'",
-    "write:legacy_api": "'Classic API (read and write)'",
+    "read:legacy_api": "the 'Classic API (read only)' scope",
+    "write:legacy_api": "the 'Classic API (write only)' scope together with "
+    "'Classic API (read only)' (read:legacy_api)",
 }
 
 
@@ -88,6 +92,18 @@ def _json_body(resp: httpx.Response) -> dict[str, Any]:
     except ValueError:
         return {}
     return body if isinstance(body, dict) else {}
+
+
+def _success_body(resp: httpx.Response, context: str) -> dict[str, Any]:
+    """Return a successful response's JSON object, or raise a categorised error."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        msg = f"Indico's answer for {context} is not JSON (HTTP {resp.status_code})."
+        raise IndicoError(msg, resp.status_code)
+    return body
 
 
 def _oauth_error(resp: httpx.Response) -> tuple[str, str] | None:
@@ -230,7 +246,7 @@ class IndicoClient:
             if error == "insufficient_scope" and scope:
                 token_types = _SCOPE_TOKEN_TYPES.get(scope)
                 scope_hint = f" This request needs the '{scope}' scope" + (
-                    f", which only {token_types} tokens grant ('Everything' tokens do not)."
+                    f", which only a token with {token_types} has ('Everything' tokens do not)."
                     if token_types
                     else "."
                 )
@@ -286,7 +302,10 @@ class IndicoClient:
                 f"Indico returned HTTP {status} for {context}"
                 f"{': ' + str(message) if message else ''}."
             )
-            if resp.is_server_error:
+            # Only what _read retries is called transient (AF guide E3): a
+            # gateway's 502/503/504. A 500 is Indico's own failure, which a
+            # repeat of the same call is unlikely to fix.
+            if status in _RETRYABLE_STATUSES:
                 msg = f"{msg} {_TRANSIENT}"
                 raise IndicoError(msg, status, category="upstream_unavailable")
             if status == 400:
@@ -303,7 +322,7 @@ class IndicoClient:
             if scope:
                 token_types = _SCOPE_TOKEN_TYPES.get(scope)
                 scope_note = f" The token may lack the '{scope}' scope" + (
-                    f" ({token_types} tokens)." if token_types else "."
+                    f" (a token needs {token_types})." if token_types else "."
                 )
             msg = f"Indico returned HTML instead of JSON for {context}.{scope_note}"
             raise IndicoError(msg, status, category="insufficient_scope")
@@ -337,18 +356,16 @@ class IndicoClient:
         Requires 'legacy_api' scope on the Bearer token.
         """
         resp = await self._read(f"{self._base_url}/export/{resource}.json", params)
-        self._raise_for_indico_error(
-            resp, f"export resource '{resource}'", scope="read:legacy_api"
-        )
-        body: dict[str, Any] = resp.json()
-        return body
+        context = f"export resource '{resource}'"
+        self._raise_for_indico_error(resp, context, scope="read:legacy_api")
+        return _success_body(resp, context)
 
     async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /api/{path}."""
         resp = await self._read(f"{self._base_url}/api/{path.lstrip('/')}", params)
-        self._raise_for_indico_error(resp, f"API endpoint '{path}'", expect_json=False)
-        body: dict[str, Any] = resp.json()
-        return body
+        context = f"API endpoint '{path}'"
+        self._raise_for_indico_error(resp, context, expect_json=False)
+        return _success_body(resp, context)
 
     async def post_form(self, path: str, **data: object) -> dict[str, Any]:
         """
@@ -367,11 +384,11 @@ class IndicoClient:
             # Never repeated: a second POST could create a second booking.
             raise _network_error(exc, f"reaching {self._base_url}") from exc
 
+        context = f"API endpoint '{path}'"
         self._raise_for_indico_error(
-            resp, f"API endpoint '{path}'", scope="write:legacy_api", expect_json=False
+            resp, context, scope="write:legacy_api", expect_json=False
         )
-        body: dict[str, Any] = resp.json()
-        return body
+        return _success_body(resp, context)
 
     async def get(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """GET {base_url}/{path}, an arbitrary path with no prefix added.
@@ -380,15 +397,15 @@ class IndicoClient:
         not under /api/ or /export/.
         """
         resp = await self._read(f"{self._base_url}/{path.lstrip('/')}", params)
-        self._raise_for_indico_error(resp, f"endpoint '{path}'")
-        body: dict[str, Any] = resp.json()
-        return body
+        context = f"endpoint '{path}'"
+        self._raise_for_indico_error(resp, context)
+        return _success_body(resp, context)
 
     async def _raise_for_download_error(self, resp: httpx.Response, url: str) -> None:
         """Raise the IndicoError for a streamed download's error response.
 
         The error helper looks in the body for Indico's OAuth error, which sits
-        near the top of the page, so only the first _MAX_ERROR_BODY bytes are
+        within the first _MAX_ERROR_BODY bytes of the page, so only those are
         read: a huge error body is never held whole.
         """
         head = bytearray()
@@ -427,14 +444,14 @@ class IndicoClient:
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
             msg = f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
-            raise IndicoError(msg)
+            raise IndicoError(msg, category="invalid_argument")
         if parsed.netloc != self._base_host:
             msg = (
                 f"Download URL host '{parsed.netloc}' does not match the configured "
                 f"Indico instance '{self._base_host}'. Downloads are restricted to "
                 "the configured Indico host."
             )
-            raise IndicoError(msg)
+            raise IndicoError(msg, category="invalid_argument")
 
         # Stream the body so the size limit caps what is read into memory, not
         # only what is returned: a refused file is never held whole.

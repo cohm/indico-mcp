@@ -487,3 +487,18 @@ async def test_attachments_filter_takes_a_legacy_contribution_id():
 
     [attachment] = result.structured_content["items"]
     assert attachment["contribution_id"] == "s5t3"
+
+
+@respx.mock
+async def test_discover_rooms_that_scans_nothing_saves_nothing(mcp_env):
+    respx.get(f"{BASE}/export/reservation/CERN.json").mock(
+        return_value=httpx.Response(503)
+    )
+    async with Client(server.app) as c:
+        result = await c.call_tool(
+            "discover_rooms", {"locations": ["CERN"]}, raise_on_error=False
+        )
+    assert result.is_error
+    assert result.content[0].text.startswith("[upstream_unavailable] ")
+    assert "CERN" in result.content[0].text
+    assert not (mcp_env / "default_rooms.json").exists()

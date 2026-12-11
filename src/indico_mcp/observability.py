@@ -22,11 +22,12 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TextIO
 
+from fastmcp.exceptions import NotFoundError, ValidationError
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
 from starlette.datastructures import Headers
 
-from .errors import IndicoToolError
+from .errors import ErrorCategory, IndicoToolError
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import CallNext, MiddlewareContext
@@ -36,6 +37,18 @@ if TYPE_CHECKING:
 
 HEALTH_PATH = "/healthz"
 MAX_REQUEST_ID_CHARS = 128
+
+# Library loggers whose verbose lines carry what a call sends: httpx, httpcore
+# and httpx2 (the MCP SDK's httpx) log every URL, query string included, at
+# INFO, and the MCP SDK and fastmcp dump tool arguments at DEBUG. Their levels are pinned so no
+# argument reaches the log whatever the root level is (AF guide U3).
+QUIET_LOGGERS = {
+    "httpx": logging.WARNING,
+    "httpcore": logging.WARNING,
+    "httpx2": logging.WARNING,
+    "mcp": logging.INFO,
+    "fastmcp": logging.INFO,
+}
 
 log = logging.getLogger("indico_mcp")
 # The broker's X-Request-ID for the request being served. A ContextVar so tool
@@ -81,6 +94,8 @@ def configure_logging(stream: TextIO | None = None) -> None:
     fastmcp_logger = logging.getLogger("fastmcp")
     fastmcp_logger.handlers.clear()
     fastmcp_logger.propagate = True
+    for name, level in QUIET_LOGGERS.items():
+        logging.getLogger(name).setLevel(level)
 
 
 class RequestLogMiddleware:
@@ -155,6 +170,14 @@ class ToolCallMiddleware(Middleware):
             fields["outcome"] = "success"
         except IndicoToolError as exc:
             fields["error_category"] = exc.category
+            raise
+        except (ValidationError, NotFoundError) as exc:
+            # fastmcp refused the call before the tool ran: bad arguments or
+            # an unknown tool, the caller's mistake rather than a fault.
+            category: ErrorCategory = (
+                "invalid_argument" if isinstance(exc, ValidationError) else "not_found"
+            )
+            fields["error_category"] = category
             raise
         except Exception:
             # A fault in the server rather than a failure it reports.

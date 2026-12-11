@@ -481,8 +481,18 @@ class InstanceList(_Result):
     instances: list[str] = Field(description="Names accepted by `instance`.")
 
 
+def user_full_name(user: dict[str, Any]) -> str | None:
+    """Return the user's name as /api/user/ gives it, or None when it gives none."""
+    parts = [user.get("first_name"), user.get("last_name")]
+    return " ".join(str(p) for p in parts if p) or None
+
+
 TokenSource = Literal["bearer", "environment", "none"]
-ExportApiStatus = Literal["ok", "insufficient_scope", "token_rejected", "unavailable"]
+# unavailable: a failure a retry may fix (Indico down or rate-limiting);
+# forbidden and error: lasting failures, which next_step quotes.
+ExportApiStatus = Literal[
+    "ok", "insufficient_scope", "token_rejected", "forbidden", "unavailable", "error"
+]
 
 
 class WhoAmI(_Result):
@@ -603,8 +613,8 @@ class AttachmentContent(BaseModel):
     content_included: bool = Field(
         description="False when the file is over the inline limit and only its metadata is returned."
     )
-    next_step: str | None = Field(
-        default=None, description="What to do instead when the content is not included."
+    next_step: str | None = _optional(
+        "What to do instead when the content is not included."
     )
 
 

@@ -10,6 +10,8 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -164,3 +166,25 @@ def test_http_mode_logs_json_and_serves_the_request_log_outermost(monkeypatch):
     assert seen["access_log"] is False
     assert seen["log_config"] is None
     assert seen["port"] == 9999
+
+
+@pytest.mark.parametrize(
+    ("call", "category"),
+    [
+        (("no_such_tool", {}), "not_found"),
+        (("get_event_details", {"event_id": "not a number"}), "invalid_argument"),
+    ],
+    ids=["unknown-tool", "bad-argument"],
+)
+async def test_a_call_fastmcp_refuses_is_logged_with_its_category(
+    monkeypatch, log_lines, call, category
+):
+    # fastmcp refuses these before any tool runs; they are the caller's
+    # mistakes, not faults in the server.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    tool, args = call
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError):
+            await c.call_tool(tool, args)
+    [line] = [e for e in log_lines() if e["event"] == "tool.call"]
+    assert (line["tool"], line["error_category"]) == (tool, category)
