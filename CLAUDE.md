@@ -55,7 +55,7 @@ tests/
   test_*.py              unit tests (respx mocks, FakeClient stand-ins)
   test_http_transport.py HTTP mode end to end against a stand-in Indico
   integration/           live tests against a real Indico (marked slow)
-docs/                    zensical site; pages include README.md sections
+docs/                    zensical site; some pages include README.md sections
 ```
 
 ## Tool registration pattern
@@ -129,8 +129,9 @@ pixi run pre-commit-install
    behaviour differs by transport.
 2. Add the tool to `server.py` with `@app.tool()` (and a tag if it writes to
    disk or to Indico), and list it in the module docstring.
-3. Document it in the README's tools table (between the `tools` snippet markers,
-   which the docs site includes).
+3. Document it in `docs/tools.md`: a `` ## `name` `` section with its
+   `**Access:**` and `**Modes:**` lines, which `tests/test_docs.py` checks
+   against `tools/list`.
 4. `pixi run test` and `pixi run lint`.
 
 ## Conventions
