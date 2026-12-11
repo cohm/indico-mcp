@@ -481,6 +481,29 @@ class InstanceList(_Result):
     instances: list[str] = Field(description="Names accepted by `instance`.")
 
 
+TokenSource = Literal["bearer", "environment", "none"]
+ExportApiStatus = Literal["ok", "insufficient_scope", "token_rejected", "unavailable"]
+
+
+class WhoAmI(_Result):
+    """Result of whoami. It never carries the token, nor any part of it (AF guide U3)."""
+
+    instance: str = Field(description="The instance asked about.")
+    base_url: str = Field(description="That instance's URL.")
+    token_source: TokenSource = Field(
+        description="Where the token comes from: the caller's bearer token (HTTP "
+        "mode), the server's environment (stdio), or none (public content only)."
+    )
+    user_id: str | None = _optional("Indico user ID of the token's owner.")
+    name: str | None = _optional("The token owner's name.")
+    email: str | None = _optional("The token owner's email address.")
+    export_api: ExportApiStatus = Field(
+        description="Whether Indico's export API, which every read uses, "
+        "accepts the token."
+    )
+    next_step: str | None = _optional("What to do when something above is wrong.")
+
+
 class Room(_Result):
     """A bookable room."""
 

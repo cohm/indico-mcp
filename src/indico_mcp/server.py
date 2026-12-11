@@ -3,6 +3,7 @@
 Indico MCP Server.
 
 Tools:
+  whoami                     — the Indico user and token in use; run first when a call fails
   list_instances             — list configured instances and the default
   search_categories          — find categories by name (returns ID + breadcrumb path)
   find_events_by_title       — search event titles across the whole instance; reveals category IDs
@@ -89,6 +90,7 @@ from .models import (
     DownloadedFile,
     Event,
     EventDetails,
+    ExportApiStatus,
     InstanceList,
     ListResult,
     LocationRooms,
@@ -97,6 +99,8 @@ from .models import (
     RoomLocations,
     Session,
     SubcategorySample,
+    TokenSource,
+    WhoAmI,
     extract_results,
     normalize_attachment,
     normalize_contribution,
@@ -282,6 +286,14 @@ deployment.
   of one call per event. Use this whenever you need to aggregate over a meeting series.
 - **Single event agenda:** get_event_details or get_event_sessions
 - For very large outputs, prefer small chunks using `limit` + `offset` where available.
+
+## When a call fails
+
+Errors start with a category in brackets, e.g. `[not_found]`, and say what to do
+next. For `[auth_required]`, `[token_rejected]`, `[insufficient_scope]` or
+`[forbidden]`, call whoami to see which Indico user and token are in use.
+`[upstream_unavailable]` and `[rate_limited]` are transient: retry after a pause.
+Do not repeat any other failed call unchanged.
 
 """
 
@@ -719,6 +731,88 @@ async def _export_events(
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
+
+
+async def _user_from_indico(client: IndicoClient) -> dict[str, Any]:
+    """Return the token owner's ``/api/user/`` record, or {} when Indico gives none.
+
+    Indico answers ``null`` without a token, and refuses a token without the
+    read:user scope (which Classic API tokens lack); whoami still reports the
+    rest, so a refusal here is no error.
+    """
+    try:
+        user: Any = await client.api("user/")
+    except (IndicoError, ValueError):  # ValueError: a reply that is not JSON
+        return {}
+    return user if isinstance(user, dict) else {}
+
+
+@app.tool(annotations=_reader("Show the Indico identity in use"))
+async def whoami(
+    instance: Annotated[str | None, _instance_field()] = None,
+) -> WhoAmI:
+    """
+    Show which Indico user this server acts as, and whether Indico accepts its token.
+
+    Run this first when a tool fails with auth_required, token_rejected,
+    insufficient_scope or forbidden, or returns less than expected. It reports
+    where the token comes from (token_source), whose it is, and whether the
+    export API, which every read uses, accepts it (export_api), with a
+    next_step when something is wrong. It never returns the token itself.
+    """
+    if _config is None:
+        msg = "Indico MCP server is not initialised — lifespan did not run"
+        raise RuntimeError(msg)
+    cfg = _config.get(instance)
+    client = _client(instance)
+    hint = _credential_hint(cfg)
+
+    source: TokenSource
+    access = get_access_token() if _bearer_auth else None
+    if access is not None:
+        # The verified identity from the token check: no second lookup.
+        source = "bearer"
+        user = {"id": access.subject, **access.claims}
+    else:
+        source = "environment" if cfg.token else "none"
+        user = await _user_from_indico(client)
+        first_last = [user.get("first_name"), user.get("last_name")]
+        user["name"] = " ".join(str(p) for p in first_last if p) or None
+
+    export_api: ExportApiStatus = "ok"
+    try:
+        await client.export("categ/0", limit=0)
+    except IndicoError as e:
+        if e.category == "token_rejected":
+            _forget_rejected_token()
+        if e.category == "insufficient_scope":
+            export_api = "insufficient_scope"
+        elif e.category in ("token_rejected", "auth_required"):
+            export_api = "token_rejected"
+        else:
+            export_api = "unavailable"
+
+    next_step = {
+        "token_rejected": f"Indico refused the token. {hint}",
+        "insufficient_scope": "The token lacks the 'read:legacy_api' scope every "
+        f"read needs: use a 'Classic API' token. {hint}",
+        "unavailable": "Indico's export API did not answer. This is likely "
+        "transient: retry in a few seconds.",
+    }.get(export_api)
+    if next_step is None and source == "none":
+        next_step = f"No token is in use, so only public content is visible. {hint}"
+
+    user_id = user.get("id")
+    return WhoAmI(
+        instance=cfg.name,
+        base_url=cfg.base_url,
+        token_source=source,
+        user_id=str(user_id) if user_id is not None else None,
+        name=user.get("name"),
+        email=user.get("email"),
+        export_api=export_api,
+        next_step=next_step,
+    )
 
 
 @app.tool(annotations=_reader("List Indico instances"))

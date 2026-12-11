@@ -131,6 +131,12 @@ def fake_indico() -> Iterator[FakeIndico]:
             }
         )
 
+    async def export_probe(request: Request) -> Response:
+        auth = request.headers.get("authorization", "")
+        if auth.removeprefix("Bearer ") in state.revoked:
+            return JSONResponse({"error": "invalid_token"}, status_code=400)
+        return JSONResponse({"count": 0, "results": []})
+
     async def attachment(request: Request) -> Response:
         state.download_auth.append(request.headers.get("authorization"))
         name = request.path_params["name"]
@@ -149,6 +155,7 @@ def fake_indico() -> Iterator[FakeIndico]:
         routes=[
             Route("/api/user/", api_user),
             Route("/export/event/{event_id}.json", export_event),
+            Route("/export/categ/0.json", export_probe),
             Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
         ]
     )
@@ -521,3 +528,46 @@ async def test_a_scope_refusal_mid_call_keeps_the_cached_check(
     lookups = fake_indico.user_lookups
     assert (await _post_initialize(indico_mcp_url, "tok6")).status_code == 200
     assert fake_indico.user_lookups == lookups
+
+
+# --- whoami -------------------------------------------------------------------
+
+
+async def test_whoami_reuses_the_verified_identity(indico_mcp_url, fake_indico):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        lookups = fake_indico.user_lookups
+        result = await c.call_tool("whoami", {})
+    assert result.structured_content == {
+        "instance": "default",
+        "base_url": fake_indico.url,
+        "token_source": "bearer",
+        "user_id": "7",
+        "name": "U User",
+        "email": "u@example.org",
+        "export_api": "ok",
+    }
+    assert GOOD not in result.content[0].text
+    # The identity comes from the cached token check, not another lookup.
+    assert fake_indico.user_lookups == lookups
+
+
+async def test_whoami_finding_the_token_revoked_evicts_it(indico_mcp_url, fake_indico):
+    assert (await _post_initialize(indico_mcp_url, "tok8")).status_code == 200
+    fake_indico.revoked.add("tok8")
+    # One bare tools/call: a Client would follow it with requests of its own,
+    # which the eviction already answers with 401.
+    headers = {**MCP_HEADERS, "Authorization": "Bearer tok8"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "whoami", "arguments": {}},
+    }
+    async with httpx.AsyncClient() as http:
+        resp = await http.post(f"{indico_mcp_url}/mcp", json=call, headers=headers)
+    assert resp.status_code == 200
+    [data] = [line[5:] for line in resp.text.splitlines() if line.startswith("data:")]
+    result = json.loads(data)["result"]["structuredContent"]
+    assert result["export_api"] == "token_rejected"
+    assert "re-authorise" in result["next_step"]
+    assert (await _post_initialize(indico_mcp_url, "tok8")).status_code == 401

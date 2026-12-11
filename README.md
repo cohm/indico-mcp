@@ -16,6 +16,7 @@ switch between them per tool call.
 
 | Tool                         | Description                                                                                                                                           |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `whoami`                     | The Indico user, token source and export-API status in use; the first diagnostic to run when a call fails                                             |
 | `list_instances`             | List configured instance names and the current default instance                                                                                       |
 | `search_categories`          | Find categories by name; returns ID, breadcrumb path, and event count                                                                                 |
 | `find_events_by_title`       | Search event titles across the whole instance; each result includes `category_id` — useful for discovering which category a meeting series belongs to |
@@ -67,6 +68,43 @@ keeps only its first contributions, with `contributions_truncated` set and the
 rest one `get_event_contributions` call away. Each caller may run 4 tool calls
 at a time and the server 16; a call that waits more than 5 s for a slot is
 refused with an error saying to retry.
+
+A failed call returns an MCP tool error (`isError: true`) whose text starts with
+a stable category in brackets, followed by what to do next:
+
+```text
+[not_found] Event 1 not found or not accessible. Check the ID with find_events_by_title or search_category_events.
+```
+
+| Category               | Meaning                                                        |
+| ---------------------- | -------------------------------------------------------------- |
+| `not_found`            | The ID, name or endpoint does not exist on this instance       |
+| `invalid_argument`     | The arguments cannot be served as given                        |
+| `auth_required`        | The content needs a token and none was sent                    |
+| `token_rejected`       | Indico refused the token: invalid, expired or revoked          |
+| `insufficient_scope`   | The token lacks the scope the request needs                    |
+| `forbidden`            | Indico refused the token's owner access                        |
+| `upstream_unavailable` | Indico could not be reached or failed; retry shortly           |
+| `rate_limited`         | Indico, or this server's concurrency bound, asked to slow down |
+| `too_large`            | A record or file is over a size limit                          |
+| `upstream_error`       | Indico answered in a way none of the above describes           |
+
+A read that fails to connect, loses its connection, or meets a 502, 503 or 504
+is tried once more after half a second; `book_room` is never repeated. An empty
+listing's `note` says what to try next. `whoami` reports the token's owner,
+where the token comes from (`bearer`, `environment` or `none`) and whether the
+export API accepts it, without ever returning the token:
+
+```json
+{
+  "instance": "default",
+  "base_url": "https://indico.cern.ch",
+  "token_source": "none",
+  "export_api": "ok",
+  "next_step": "No token is in use, so only public content is visible. Set INDICO_TOKEN to a 'Classic API' token created at https://indico.cern.ch/user/tokens/."
+}
+```
+
 <!-- --8<-- [end:tools] -->
 
 <!-- --8<-- [start:installation] -->
