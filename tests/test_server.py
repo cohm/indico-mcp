@@ -209,6 +209,43 @@ async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
     assert {"book_room", "download_attachment", "discover_rooms"} <= names
 
 
+@respx.mock
+async def test_read_only_refuses_hidden_tools_by_name(monkeypatch, tmp_path):
+    # Hiding is fastmcp's visibility rules, which also refuse a call by name;
+    # pin it so an upgrade cannot quietly let a booking or a file write through.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.set_read_only(True)
+    booking = respx.post("https://indico.example/api/roomBooking/bookRoom.json")
+    download = respx.get("https://indico.example/event/1/attachments/2/3/f.pdf")
+    target = tmp_path / "x"
+    async with Client(server.app) as c:
+        book = await c.call_tool(
+            "book_room",
+            {
+                "room_id": 1,
+                "from_dt": "2027-01-04T10:00",
+                "to_dt": "2027-01-04T11:00",
+                "reason": "test",
+                "dry_run": False,
+            },
+            raise_on_error=False,
+        )
+        save = await c.call_tool(
+            "download_attachment",
+            {
+                "download_url": "https://indico.example/event/1/attachments/2/3/f.pdf",
+                "save_to": str(target),
+            },
+            raise_on_error=False,
+        )
+    for result in (book, save):
+        assert result.is_error
+        assert "Unknown tool" in result.content[0].text
+    assert not booking.called
+    assert not download.called
+    assert not target.exists()
+
+
 async def test_read_only_list_room_locations_gives_a_next_step(monkeypatch, tmp_path):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
