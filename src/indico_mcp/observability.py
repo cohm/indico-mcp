@@ -1,11 +1,11 @@
 """Request id, JSON logs and the access line, so one call can be followed end to end.
 
-The AF MCP broker sends its correlation id as ``X-Request-ID`` on every request
-to a backend. In HTTP mode ``RequestLogMiddleware`` binds it for the request and
-writes the access line, ``JsonFormatter`` puts it on every line written
-meanwhile (AF guide L1, L2), and ``ToolCallMiddleware`` writes one
-``tool.call`` line per tool invocation. A health probe that succeeds writes no
-line (L3).
+A gateway or proxy in front of the server can send its correlation id as
+``X-Request-ID``; without one the server generates an id. In HTTP mode
+``RequestLogMiddleware`` binds it for the request and writes the access line,
+``JsonFormatter`` puts it on every line written meanwhile (AF guide L1, L2),
+and ``ToolCallMiddleware`` writes one ``tool.call`` line per tool invocation. A
+health probe that succeeds writes no line (L3).
 
 Over stdio, stdout carries the MCP protocol, so logging is never pointed there:
 ``configure_logging`` is called for the HTTP transport only.
