@@ -21,10 +21,10 @@ switch between them per tool call.
 | `find_events_by_title`       | Search event titles across the whole instance; each result includes `category_id` — useful for discovering which category a meeting series belongs to |
 | `browse_category`            | List direct subcategories of a category by ID; works without the REST API                                                                             |
 | `search_category_events`     | List events in a category, filtered by date range and keyword                                                                                         |
-| `get_category_contributions` | All contributions from every event in a category within a date range, in a single API call                                                            |
-| `get_event_details`          | Full event metadata including all contributions                                                                                                       |
+| `get_category_contributions` | Contributions from the events in a category within a date range, paged by contribution                                                                |
+| `get_event_details`          | Event metadata with its first contributions (`contribution_limit`, default 20)                                                                        |
 | `get_event_contributions`    | Paginated contributions: speakers, abstract, duration in minutes, track, session                                                                      |
-| `get_event_sessions`         | Session structure with nested contributions (full agenda view)                                                                                        |
+| `get_event_sessions`         | Session blocks with nested contributions (full agenda view), paged by block                                                                           |
 | `search_events_by_keyword`   | Full-text search across events                                                                                                                        |
 | `list_category_info`         | Category name, parent ID, and direct subcategories with names                                                                                         |
 | `list_event_attachments`     | Paginated attachments for an event or contribution                                                                                                    |
@@ -51,7 +51,7 @@ list share one envelope:
   "offset": 0,
   "truncated": true,
   "next_offset": 200,
-  "note": "Showing 200 of 1265 (offset=0). Pass offset=200 to see more."
+  "note": "Showing 200 of 1265 contributions (offset=0). Pass offset=200 to see more."
 }
 ```
 
@@ -59,6 +59,14 @@ list share one envelope:
 appear when they apply. IDs are integers, times are ISO 8601 with the UTC offset
 (`2024-07-22T19:00:00+02:00`), durations are `duration_minutes` and file sizes
 `size_bytes`. Fields with no value are left out.
+
+Every result is bounded. Listings take a `limit` (at most 200) and an `offset`,
+and a page is also cut short to keep its JSON under 50 KB, in which case the
+`note` names the offset to continue from. A session block too large on its own
+keeps only its first contributions, with `contributions_truncated` set and the
+rest one `get_event_contributions` call away. Each caller may run 4 tool calls
+at a time and the server 16; a call that waits more than 5 s for a slot is
+refused with an error saying to retry.
 <!-- --8<-- [end:tools] -->
 
 <!-- --8<-- [start:installation] -->

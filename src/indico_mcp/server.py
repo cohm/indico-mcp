@@ -8,7 +8,7 @@ Tools:
   find_events_by_title       — search event titles across the whole instance; reveals category IDs
   browse_category            — list direct subcategories of a category by ID
   search_category_events     — list events in a category, filtered by date/keyword
-  get_category_contributions — all contributions across events in a category (single call)
+  get_category_contributions — contributions across the events in a category, paged
   get_event_details          — full event metadata + contributions
   get_event_contributions    — flat list of contributions for an event
   get_event_sessions         — sessions with nested contributions (full agenda)
@@ -892,7 +892,7 @@ async def get_category_contributions(
     ] = False,
 ) -> ListResult[CategoryContribution]:
     """
-    Get contributions from ALL events in a category within an optional date range, in a single API call.
+    Get contributions from the events in a category within an optional date range.
 
     Returns a flat list of contributions, each annotated with event_id, event_title, and event_start
     so you know which event each contribution belongs to.

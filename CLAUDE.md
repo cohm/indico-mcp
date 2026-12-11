@@ -44,6 +44,7 @@ src/indico_mcp/
   client.py   IndicoClient: export/api/get/post_form/download, one error helper
   auth.py     IndicoTokenVerifier and the outage-to-503 middleware (HTTP mode)
   config.py   Config/InstanceConfig from INDICO_* environment variables
+  limits.py   CallerConcurrencyLimit: concurrent tool calls per caller and in all
   models.py   normalize_* helpers that flatten Indico's export JSON, and the
               pydantic result models every tool returns
 tests/
@@ -64,9 +65,12 @@ parameters become the input schema, with bounds and formats in the schema
 (`ge`/`le` on `limit`/`offset`, `date`/`time`/`NaiveDatetime` types). Its return
 annotation is a pydantic model from `models.py`, which gives the tool its
 `outputSchema`, `structuredContent` and JSON text block; a list is returned in
-the shared `ListResult[...]` envelope. Tools get a client with
-`_client(instance)` and turn `IndicoError` into `ValueError` so the message
-reaches the caller:
+the shared `ListResult[...]` envelope: take `limit`/`offset` with
+`_limit_field`/`_offset_field` and build the envelope with `_page(...)`, which
+cuts the page to `MAX_RESULT_BYTES` and writes the continuation note. Cap any
+upstream read too (`limit=` on the export), so no call fetches without bound.
+Tools get a client with `_client(instance)` and turn `IndicoError` into
+`ValueError` so the message reaches the caller:
 
 ```python
 @app.tool(annotations=_reader("Get event details"))
