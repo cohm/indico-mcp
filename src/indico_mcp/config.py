@@ -37,6 +37,8 @@ class InstanceConfig:
     base_url: str
     token: str | None
     room_locations: list[str] = field(default_factory=list)
+    # The environment variable the token is read from, for error hints.
+    token_env: str = "INDICO_TOKEN"
 
 
 def _parse_locations(value: str) -> list[str]:
@@ -70,7 +72,8 @@ class Config:
                 if not url:
                     msg = f"INDICO_INSTANCES lists '{name}' but {prefix}URL is not set"
                     raise ValueError(msg)
-                token = os.getenv(f"{prefix}TOKEN")
+                token_env = f"{prefix}TOKEN"
+                token = os.getenv(token_env)
                 room_locations = _parse_locations(
                     os.getenv(f"{prefix}ROOM_LOCATIONS", "")
                 )
@@ -79,6 +82,7 @@ class Config:
                     base_url=url.rstrip("/"),
                     token=token,
                     room_locations=room_locations,
+                    token_env=token_env,
                 )
 
             default = os.getenv("INDICO_DEFAULT", names[0])
