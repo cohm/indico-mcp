@@ -53,6 +53,7 @@ import urllib.parse
 from contextlib import asynccontextmanager
 from datetime import date as date_
 from datetime import datetime as datetime_
+from datetime import time as time_
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -64,15 +65,35 @@ from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools import ToolResult
 from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
-from mcp.types import TextContent
-from pydantic import Field
+from mcp.types import TextContent, ToolAnnotations
+from pydantic import Field, NaiveDatetime
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
 from .client import FileTooLargeError, IndicoClient, IndicoError
 from .config import Config, InstanceConfig
 from .models import (
+    Attachment,
     AttachmentContent,
+    BookingRequest,
+    BookingResult,
+    Category,
+    CategoryContribution,
+    CategoryInfo,
+    CategoryRef,
+    Contribution,
+    DiscoveredRooms,
+    DownloadedFile,
+    Event,
+    EventDetails,
+    InstanceList,
+    ListResult,
+    LocationRooms,
+    Reservation,
+    Room,
+    RoomLocations,
+    Session,
+    SubcategorySample,
     extract_results,
     normalize_attachment,
     normalize_contribution,
@@ -84,7 +105,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterable
 
     from starlette.requests import Request
 
@@ -116,6 +137,13 @@ LOCAL_FILES_TAG = "local-files"
 INLINE_FILES_TAG = "inline-files"
 # Tools that change state in Indico; hidden by --read-only.
 WRITE_TAG = "write"
+
+
+# Tool annotations (AF guide A1, A2). Every tool reaches Indico, outside this
+# server, so all are open-world.
+def _reader(title: str) -> ToolAnnotations:
+    return ToolAnnotations(title=title, read_only_hint=True, open_world_hint=True)
+
 
 # get_attachment_content returns the file in the MCP response (base64), where
 # it lands in the model's context, so it is capped far below
@@ -495,16 +523,38 @@ _MAX_SEARCH_PAGES = 10
 _DATE_FILTER_WINDOW = 100
 
 
-def _search_result(
-    items: list[dict[str, Any]], note: str | None = None
+def _search_result(events: list[Event], note: str | None = None) -> ListResult[Event]:
+    """Search tool result: events plus an explicit truncation flag and note."""
+    return ListResult[Event](items=events, truncated=note is not None, note=note)
+
+
+def _paging(
+    start: int, end: int, total: int, note: str | None = None
 ) -> dict[str, Any]:
-    """Search tool result: items plus an explicit truncation flag and note."""
-    return {"items": items, "truncated": note is not None, "note": note}
+    """Envelope fields for records [start:end] of `total`, for a ListResult."""
+    has_more = end < total
+    if note is None and has_more:
+        note = (
+            f"Showing {end - start} of {total} (offset={start}). "
+            f"Pass offset={end} to see more."
+        )
+    return {
+        "total": total,
+        "offset": start,
+        "truncated": has_more,
+        "next_offset": end if has_more else None,
+        "note": note,
+    }
+
+
+def _iso(value: date_ | None) -> str | None:
+    """Format an optional date argument for the export API's from/to."""
+    return value.isoformat() if value else None
 
 
 async def _export_events(
     client: IndicoClient, event_ids: list[int], **params: Any
-) -> list[dict[str, Any]]:
+) -> list[Event]:
     """
     Fetch full event records for event_ids via the export API, in the order given.
 
@@ -517,7 +567,11 @@ async def _export_events(
     data = await client.export("event/" + "-".join(str(i) for i in event_ids), **params)
     # The export API returns IDs as strings, ordered by its own sort key.
     by_id = {str(r.get("id")): r for r in extract_results(data)}
-    return [normalize_event(by_id[str(i)]) for i in event_ids if str(i) in by_id]
+    return [
+        Event.model_validate(normalize_event(by_id[str(i)]))
+        for i in event_ids
+        if str(i) in by_id
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -525,8 +579,8 @@ async def _export_events(
 # ---------------------------------------------------------------------------
 
 
-@app.tool()
-async def list_instances() -> dict[str, Any]:
+@app.tool(annotations=_reader("List Indico instances"))
+async def list_instances() -> InstanceList:
     """
     List configured Indico instances and the default instance name.
 
@@ -535,19 +589,16 @@ async def list_instances() -> dict[str, Any]:
     if _config is None:
         msg = "Indico MCP server is not initialised — lifespan did not run"
         raise RuntimeError(msg)
-    return {
-        "default": _config.default_name,
-        "instances": _config.instance_names,
-    }
+    return InstanceList(default=_config.default_name, instances=_config.instance_names)
 
 
-@app.tool()
+@app.tool(annotations=_reader("Search categories"))
 async def search_categories(
     query: Annotated[
         str, Field(description="Name or partial name of the category to search for.")
     ],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[Category]:
     """
     Search for Indico categories by name.
 
@@ -563,40 +614,49 @@ async def search_categories(
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    return [
-        {
-            k: v
-            for k, v in {
-                "id": c.get("id"),
-                "title": c.get("title"),
-                "path": " > ".join(p["title"] for p in c.get("path", [])),
-                "has_events": c.get("has_events"),
-                "has_children": c.get("has_children"),
-                "event_count": c.get("deep_event_count"),
-                "is_protected": c.get("is_protected"),
-            }.items()
-            if v is not None
-        }
+    categories = [
+        Category(
+            id=c["id"],
+            title=c.get("title"),
+            path=" > ".join(p["title"] for p in c.get("path", [])),
+            has_events=c.get("has_events"),
+            has_children=c.get("has_children"),
+            event_count=c.get("deep_event_count"),
+            is_protected=c.get("is_protected"),
+        )
         for c in data.get("categories", [])
     ]
+    total = data.get("total_count")
+    truncated = total is not None and total > len(categories)
+    return ListResult[Category](
+        items=categories,
+        total=total,
+        truncated=truncated,
+        note=(
+            f"Showing {len(categories)} of {total} matching categories; "
+            "use a more specific query to narrow them."
+        )
+        if truncated
+        else None,
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("Find events by title"))
 async def find_events_by_title(
     title: Annotated[
         str, Field(description="Event title or partial title to search for.")
     ],
     from_date: Annotated[
-        str | None, Field(description="Start date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="Start date filter (YYYY-MM-DD).")
     ] = None,
     to_date: Annotated[
-        str | None, Field(description="End date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="End date filter (YYYY-MM-DD).")
     ] = None,
     limit: Annotated[
-        int, Field(description="Maximum results to return (default 10).")
+        int, Field(description="Maximum events to return.", ge=1, le=100)
     ] = 10,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> ListResult[Event]:
     """
     Search for events by title across the entire Indico instance.
 
@@ -626,7 +686,7 @@ async def find_events_by_title(
         )
         event_ids = [r["id"] for r in extract_results(data)]
         events = await _export_events(
-            client, event_ids, **{"from": from_date, "to": to_date}
+            client, event_ids, **{"from": _iso(from_date), "to": _iso(to_date)}
         )
     except IndicoError as e:
         raise ValueError(str(e)) from e
@@ -641,13 +701,13 @@ async def find_events_by_title(
     return _search_result(events[:limit], note)
 
 
-@app.tool()
+@app.tool(annotations=_reader("Browse subcategories"))
 async def browse_category(
     category_id: Annotated[
         int, Field(description="Indico category ID. Use 0 for the root.")
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[SubcategorySample]:
     """
     List the direct subcategories of an Indico category, with event counts.
 
@@ -680,24 +740,35 @@ async def browse_category(
         seen[cid]["sampled_event_count"] += 1
 
     # Sort by most events first so the busiest subcategories appear at the top
-    return sorted(seen.values(), key=lambda x: -x["sampled_event_count"])
+    ranked = sorted(seen.values(), key=lambda x: -x["sampled_event_count"])
+    return ListResult[SubcategorySample](
+        items=[SubcategorySample.model_validate(c) for c in ranked],
+        truncated=False,
+        note=f"Counted from a sample of {len(results)} events; subcategories "
+        "without events in the sample are not listed. list_category_info lists "
+        "every direct subcategory.",
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("Get contributions across a category"))
 async def get_category_contributions(
     category_id: Annotated[int, Field(description="Indico category ID.")],
     from_date: Annotated[
-        str | None, Field(description="Start date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="Start date filter (YYYY-MM-DD).")
     ] = None,
     to_date: Annotated[
-        str | None, Field(description="End date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="End date filter (YYYY-MM-DD).")
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum contributions to return (default 200, max 500)."),
+        Field(
+            description="Maximum events (not contributions) to read contributions from.",
+            ge=1,
+            le=500,
+        ),
     ] = 200,
     offset: Annotated[
-        int, Field(description="Pagination offset for retrieving further results.")
+        int, Field(description="Number of events to skip, for paging.", ge=0)
     ] = 0,
     include_attachments: Annotated[
         bool,
@@ -712,7 +783,7 @@ async def get_category_contributions(
             description="If true, include built-in contribution minutes. Defaults to false to keep category-wide results compact."
         ),
     ] = False,
-) -> list[dict[str, Any]]:
+) -> ListResult[CategoryContribution]:
     """
     Get contributions from ALL events in a category within an optional date range, in a single API call.
 
@@ -725,12 +796,13 @@ async def get_category_contributions(
     Use it for: finding all talks by a speaker across a series of meetings, analysing themes across
     colloquia, counting talks matching a title pattern, or any aggregation over multiple events.
 
-    The API caps results at 500 contributions per request. Use offset to paginate if needed.
+    `limit` and `offset` count events: contributions come from at most `limit`
+    events per call. `next_offset` gives the offset of the next batch of events.
     """
     client = _client(instance)
     params: dict[str, Any] = {
-        "from": from_date,
-        "to": to_date,
+        "from": _iso(from_date),
+        "to": _iso(to_date),
         "limit": min(limit, 500),
         "offset": offset,
         "order": "start",
@@ -745,7 +817,7 @@ async def get_category_contributions(
     results = extract_results(data)
     total_count = data.get("count", 0)
 
-    contributions = []
+    contributions: list[CategoryContribution] = []
     for event in results:
         event_ctx = normalize_event_header(event)
         for raw_contrib in event.get("contributions", []):
@@ -755,7 +827,7 @@ async def get_category_contributions(
                 include_note=include_notes,
             )
             contrib.update(event_ctx)
-            contributions.append(contrib)
+            contributions.append(CategoryContribution.model_validate(contrib))
 
     if not contributions and total_count > 0:
         msg = (
@@ -766,10 +838,21 @@ async def get_category_contributions(
         )
         raise ValueError(msg)
 
-    return contributions
+    # A full batch of events may have more after it.
+    more_events = len(results) >= min(limit, 500)
+    return ListResult[CategoryContribution](
+        items=contributions,
+        offset=offset,
+        truncated=more_events,
+        next_offset=offset + len(results) if more_events else None,
+        note=f"Read {len(results)} events from offset {offset}; pass "
+        f"offset={offset + len(results)} for the next events."
+        if more_events
+        else None,
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("List events in a category"))
 async def search_category_events(
     category_id: Annotated[
         int,
@@ -778,10 +861,10 @@ async def search_category_events(
         ),
     ] = 0,
     from_date: Annotated[
-        str | None, Field(description="Start date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="Start date filter (YYYY-MM-DD).")
     ] = None,
     to_date: Annotated[
-        str | None, Field(description="End date filter, YYYY-MM-DD.")
+        date_ | None, Field(description="End date filter (YYYY-MM-DD).")
     ] = None,
     keyword: Annotated[
         str | None,
@@ -789,10 +872,10 @@ async def search_category_events(
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum number of events to return (default 50, max 1000)."),
+        Field(description="Maximum number of events to return.", ge=1, le=1000),
     ] = 50,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[Event]:
     """
     List events in an Indico category, optionally filtered by date range and keyword.
 
@@ -801,8 +884,8 @@ async def search_category_events(
     """
     client = _client(instance)
     params: dict[str, Any] = {
-        "from": from_date,
-        "to": to_date,
+        "from": _iso(from_date),
+        "to": _iso(to_date),
         "q": keyword,  # server-side title filter; applied before limit
         "limit": min(limit, 1000),
         "order": "start",
@@ -813,10 +896,19 @@ async def search_category_events(
         raise ValueError(str(e)) from e
 
     results = extract_results(data)
-    return [normalize_event(r) for r in results]
+    full = len(results) >= limit
+    return ListResult[Event](
+        items=[Event.model_validate(normalize_event(r)) for r in results],
+        total=None if full else len(results),
+        truncated=full,
+        note=f"Showing the first {len(results)} events; narrow the date range or "
+        "keyword, or raise `limit`, to see others."
+        if full
+        else None,
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("Get event details"))
 async def get_event_details(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     include_attachments: Annotated[
@@ -832,7 +924,7 @@ async def get_event_details(
             description="Include built-in event and contribution minutes (default true). Set false to omit notes throughout the result."
         ),
     ] = True,
-) -> dict[str, Any]:
+) -> EventDetails:
     """
     Get full metadata for an event, including its list of contributions.
 
@@ -851,25 +943,30 @@ async def get_event_details(
         msg = f"Event {event_id} not found or not accessible."
         raise ValueError(msg)
 
-    return normalize_event(
-        results[0],
-        include_contributions=True,
-        include_contribution_attachments=include_attachments,
-        include_note=include_notes,
+    return EventDetails.model_validate(
+        normalize_event(
+            results[0],
+            include_contributions=True,
+            include_contribution_attachments=include_attachments,
+            include_note=include_notes,
+        )
     )
 
 
-@app.tool()
+@app.tool(annotations=_reader("List event contributions"))
 async def get_event_contributions(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     limit: Annotated[
         int,
         Field(
-            description="Maximum contributions to return (default 200, max 1000). Use with offset for paging."
+            description="Maximum contributions to return. Use with offset for paging.",
+            ge=1,
+            le=1000,
         ),
     ] = 200,
     offset: Annotated[
-        int, Field(description="Pagination offset for retrieving further results.")
+        int,
+        Field(description="Pagination offset for retrieving further results.", ge=0),
     ] = 0,
     include_attachments: Annotated[
         bool,
@@ -884,7 +981,7 @@ async def get_event_contributions(
             description="Include built-in contribution minutes (default true). Set false for compact results."
         ),
     ] = True,
-) -> dict[str, Any]:
+) -> ListResult[Contribution]:
     """
     List contributions for an event.
 
@@ -892,8 +989,7 @@ async def get_event_contributions(
     session, track, abstract/description, room, and built-in minutes when available.
     Set include_notes to false to omit minutes.
 
-    Returns both `items` and pagination metadata so partial results are explicit.
-    Use `has_more` / `next_offset` to retrieve additional pages.
+    `truncated` says when more follow; pass `next_offset` as `offset` to get them.
     """
     client = _client(instance)
     try:
@@ -911,28 +1007,20 @@ async def get_event_contributions(
     page_limit = min(limit, 1000)
     end = start + page_limit
     items = [
-        normalize_contribution(
-            c, include_attachments=include_attachments, include_note=include_notes
+        Contribution.model_validate(
+            normalize_contribution(
+                c, include_attachments=include_attachments, include_note=include_notes
+            )
         )
         for c in raw_contribs[start:end]
     ]
-
     total = len(raw_contribs)
-    has_more = end < total
-    return {
-        "items": items,
-        "pagination": {
-            "total": total,
-            "returned": len(items),
-            "limit": page_limit,
-            "offset": start,
-            "has_more": has_more,
-            "next_offset": end if has_more else None,
-        },
-    }
+    return ListResult[Contribution](
+        items=items, **_paging(start, max(start, min(end, total)), total)
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("Get event sessions"))
 async def get_event_sessions(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     include_attachments: Annotated[
@@ -948,7 +1036,7 @@ async def get_event_sessions(
             description="Include built-in session-block and nested contribution minutes (default true). Set false to omit all notes."
         ),
     ] = True,
-) -> list[dict[str, Any]]:
+) -> ListResult[Session]:
     """
     Get the session structure for an event, with each session's contributions nested inside.
 
@@ -969,22 +1057,27 @@ async def get_event_sessions(
         raise ValueError(msg)
 
     raw_sessions = results[0].get("sessions", [])
-    return [
-        normalize_session(
-            s, include_attachments=include_attachments, include_note=include_notes
+    sessions = [
+        Session.model_validate(
+            normalize_session(
+                s, include_attachments=include_attachments, include_note=include_notes
+            )
         )
         for s in raw_sessions
     ]
+    return ListResult[Session](
+        items=sessions, **_paging(0, len(sessions), len(sessions))
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("Search events by keyword"))
 async def search_events_by_keyword(
     keyword: Annotated[str, Field(description="Search term.")],
     limit: Annotated[
-        int, Field(description="Maximum results to return (default 20).")
+        int, Field(description="Maximum events to return.", ge=1, le=100)
     ] = 20,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> ListResult[Event]:
     """
     Full-text search for events matching a keyword.
 
@@ -1041,18 +1134,20 @@ async def search_events_by_keyword(
         encoded = urllib.parse.quote(keyword, safe="")
         data = await client.export(f"event/search/{encoded}", limit=limit)
         results = extract_results(data)
-        return _search_result([normalize_event(r) for r in results[:limit]])
+        return _search_result(
+            [Event.model_validate(normalize_event(r)) for r in results[:limit]]
+        )
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
 
-@app.tool()
+@app.tool(annotations=_reader("Get category info"))
 async def list_category_info(
     category_id: Annotated[
         int, Field(description="Indico category ID. Use 0 for the root.")
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> CategoryInfo:
     """
     Get metadata about an Indico category: name, parent ID, and subcategory IDs.
 
@@ -1067,20 +1162,16 @@ async def list_category_info(
         data = await client.get(f"category/{category_id}/info")
         category = data.get("category", {})
         parent_path = category.get("parent_path") or []
-        return {
-            k: v
-            for k, v in {
-                "id": category.get("id"),
-                "title": category.get("title"),
-                "parent_id": parent_path[-1].get("id") if parent_path else None,
-                "subcategories": [
-                    {"id": c.get("id"), "title": c.get("title")}
-                    for c in data.get("subcategories", [])
-                ]
-                or None,
-            }.items()
-            if v is not None
-        }
+        return CategoryInfo(
+            id=category.get("id", category_id),
+            title=category.get("title"),
+            parent_id=parent_path[-1].get("id") if parent_path else None,
+            subcategories=[
+                CategoryRef(id=c["id"], title=c.get("title"))
+                for c in data.get("subcategories", [])
+            ]
+            or None,
+        )
     except IndicoError as e:
         # The route exists on Indico 3.x, so a 404 means the category does not, and a
         # 403 is a refusal; the export fallback would report either as an empty category.
@@ -1103,17 +1194,17 @@ async def list_category_info(
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    return {
-        "id": category_id,
-        "count": data.get("count", 0),
-        "note": (
+    return CategoryInfo(
+        id=category_id,
+        event_count=data.get("count", 0),
+        note=(
             "Full category metadata not available on this instance. "
             "Use search_category_events to list events."
         ),
-    }
+    )
 
 
-@app.tool()
+@app.tool(annotations=_reader("List event attachments"))
 async def list_event_attachments(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     contribution_id: Annotated[
@@ -1123,25 +1214,27 @@ async def list_event_attachments(
     limit: Annotated[
         int,
         Field(
-            description="Maximum attachments to return (default 200, max 1000). Use with offset for paging."
+            description="Maximum attachments to return. Use with offset for paging.",
+            ge=1,
+            le=1000,
         ),
     ] = 200,
     offset: Annotated[
-        int, Field(description="Pagination offset for retrieving further results.")
+        int,
+        Field(description="Pagination offset for retrieving further results.", ge=0),
     ] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> ListResult[Attachment]:
     """
     List all file attachments and links for an event (or a specific contribution).
 
     Returns a flat list of attachments, each with: id, title, filename, content_type,
-    size, download_url, and the folder/contribution/event context it belongs to.
+    size_bytes, download_url, and the folder/contribution/event context it belongs to.
 
     Use this to discover what files (slides, papers, minutes, etc.) are attached to
     an event or contribution before fetching one by its download_url.
 
-    Returns both `items` and pagination metadata so partial results are explicit.
-    Use `has_more` / `next_offset` to retrieve additional pages.
+    `truncated` says when more follow; pass `next_offset` as `offset` to get them.
     """
     client = _client(instance)
     try:
@@ -1172,7 +1265,8 @@ async def list_event_attachments(
     # Contribution-level attachments
     for contrib in event.get("contributions", []):
         cid = contrib.get("id")
-        if contribution_id is not None and cid != contribution_id:
+        # The export API gives contribution IDs as strings ("1502").
+        if contribution_id is not None and str(cid) != str(contribution_id):
             continue
         ctx = {
             "event_id": event_id,
@@ -1192,10 +1286,9 @@ async def list_event_attachments(
 
     start = max(offset, 0)
     page_limit = min(limit, 1000)
-    end = start + page_limit
-    items = attachments[start:end]
     total = len(attachments)
-    has_more = end < total
+    end = max(start, min(start + page_limit, total))
+    items = [Attachment.model_validate(a) for a in attachments[start:end]]
 
     note: str | None = None
     if total == 0:
@@ -1203,21 +1296,20 @@ async def list_event_attachments(
             f" (filtered to contribution {contribution_id})" if contribution_id else ""
         )
 
-    return {
-        "items": items,
-        "pagination": {
-            "total": total,
-            "returned": len(items),
-            "limit": page_limit,
-            "offset": start,
-            "has_more": has_more,
-            "next_offset": end if has_more else None,
-        },
-        "note": note,
-    }
+    return ListResult[Attachment](items=items, **_paging(start, end, total, note))
 
 
-@app.tool(tags={LOCAL_FILES_TAG})
+@app.tool(
+    tags={LOCAL_FILES_TAG},
+    annotations=ToolAnnotations(
+        title="Download an attachment to disk",
+        read_only_hint=False,
+        # Never overwrites: an existing file gets a numbered sibling instead.
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)
 async def download_attachment(
     download_url: Annotated[
         str, Field(description="The download_url from list_event_attachments output.")
@@ -1229,7 +1321,7 @@ async def download_attachment(
         ),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> DownloadedFile:
     """
     Download a file attachment from Indico and save it locally.
 
@@ -1272,15 +1364,19 @@ async def download_attachment(
 
     dest.write_bytes(result.content)
 
-    return {
-        "path": str(dest),
-        "filename": result.filename,
-        "content_type": result.content_type,
-        "size": result.size,
-    }
+    return DownloadedFile(
+        path=str(dest),
+        filename=result.filename,
+        content_type=result.content_type,
+        size_bytes=result.size,
+    )
 
 
-@app.tool(tags={INLINE_FILES_TAG}, output_schema=AttachmentContent.model_json_schema())
+@app.tool(
+    tags={INLINE_FILES_TAG},
+    output_schema=AttachmentContent.model_json_schema(),
+    annotations=_reader("Read an attachment"),
+)
 async def get_attachment_content(
     download_url: Annotated[
         str, Field(description="The download_url from list_event_attachments output.")
@@ -1292,7 +1388,7 @@ async def get_attachment_content(
 
     Use list_event_attachments first to get the download_url for the file you want.
     The file is returned as an embedded resource with its MIME type, alongside its
-    metadata (filename, content_type, size, url); nothing is written to disk.
+    metadata (filename, content_type, size_bytes, url); nothing is written to disk.
     Files over 2 MB are not returned inline: the result then carries only the
     metadata, content_included=false, and a next_step with the URL for the user.
 
@@ -1308,7 +1404,7 @@ async def get_attachment_content(
         meta = AttachmentContent(
             filename=e.filename,
             content_type=_mime_type(e.content_type),
-            size=e.size,
+            size_bytes=e.size,
             url=download_url,
             content_included=False,
             next_step=(
@@ -1327,7 +1423,7 @@ async def get_attachment_content(
     meta = AttachmentContent(
         filename=result.filename,
         content_type=mime_type,
-        size=result.size,
+        size_bytes=result.size,
         url=download_url,
         content_included=True,
     )
@@ -1350,10 +1446,10 @@ def _mime_type(content_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@app.tool()
+@app.tool(annotations=_reader("List room booking locations"))
 async def list_room_locations(
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> RoomLocations:
     """
     List all room booking locations (sites) known for this Indico instance.
 
@@ -1377,30 +1473,27 @@ async def list_room_locations(
         if updated_str:
             with contextlib.suppress(ValueError):
                 age_days = (_local_today() - date_.fromisoformat(updated_str)).days
-        result: dict[str, Any] = {
-            "locations": sorted(cache.get("locations", {}).keys())
-        }
-        if updated_str:
-            result["cache_updated"] = updated_str
-        if age_days is not None:
-            result["cache_age_days"] = age_days
-        return result
+        return RoomLocations(
+            locations=sorted(cache.get("locations", {}).keys()),
+            cache_updated=updated_str or None,
+            cache_age_days=age_days,
+        )
 
     if cfg and cfg.room_locations:
-        return {"locations": sorted(cfg.room_locations)}
+        return RoomLocations(locations=sorted(cfg.room_locations))
 
     if not _local_files_enabled():
         # discover_rooms is hidden here (HTTP mode or --read-only), so it
         # cannot be the next step.
-        return {
-            "locations": [],
-            "next_step": (
+        return RoomLocations(
+            locations=[],
+            next_step=(
                 "INDICO_ROOM_LOCATIONS is not configured on this server. Pass the site "
                 "name as `location` to search_rooms, find_available_rooms or "
                 "get_room_reservations; ask the user for the exact site name shown in "
                 "Indico's room booking pages if you do not know it."
             ),
-        }
+        )
     msg = (
         "No rooms cache found and no INDICO_*_ROOM_LOCATIONS configured. "
         "Run discover_rooms to build a catalogue, or set room locations in the env config."
@@ -1408,7 +1501,17 @@ async def list_room_locations(
     raise ValueError(msg)
 
 
-@app.tool(tags={LOCAL_FILES_TAG})
+@app.tool(
+    tags={LOCAL_FILES_TAG},
+    annotations=ToolAnnotations(
+        title="Build the local rooms catalogue",
+        read_only_hint=False,
+        # Merges into the catalogue: other locations' entries are kept.
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    ),
+)
 async def discover_rooms(
     locations: Annotated[
         list[str] | None,
@@ -1417,7 +1520,7 @@ async def discover_rooms(
         ),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> str:
+) -> DiscoveredRooms:
     """
     Scan reservation history to build a room catalogue and save it locally.
 
@@ -1488,18 +1591,26 @@ async def discover_rooms(
     tmp_path.write_text(json.dumps(cache, indent=2))
     tmp_path.rename(cache_path)
 
-    total = sum(len(v) for v in catalogue.values())
-    summary = (
-        f"Discovered {total} rooms across {len(catalogue)} location(s) → {cache_path}\n"
+    return DiscoveredRooms(
+        cache_path=str(cache_path),
+        room_count=sum(len(v) for v in catalogue.values()),
+        locations=[
+            LocationRooms(location=loc, room_count=len(rooms))
+            for loc, rooms in catalogue.items()
+        ],
+        errors=errors,
     )
-    for loc, rooms in catalogue.items():
-        summary += f"  {loc}: {len(rooms)} room(s)\n"
-    if errors:
-        summary += "Errors:\n" + "\n".join(f"  {e}" for e in errors)
-    return summary.strip()
 
 
-@app.tool()
+def _rooms_result(rooms: Iterable[dict[str, Any]]) -> ListResult[Room]:
+    """Rooms sorted by name, in the listing envelope."""
+    items = [
+        Room.model_validate(r) for r in sorted(rooms, key=lambda r: r["full_name"])
+    ]
+    return ListResult[Room](items=items, **_paging(0, len(items), len(items)))
+
+
+@app.tool(annotations=_reader("Search rooms by name"))
 async def search_rooms(
     name_filter: Annotated[
         str | None,
@@ -1512,7 +1623,7 @@ async def search_rooms(
         ),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[Room]:
     """
     Find rooms by name and return their numeric IDs.
 
@@ -1548,7 +1659,7 @@ async def search_rooms(
         # through to the live API when no location was specified and the cache
         # returned nothing across all stored locations.
         if results or location:
-            return sorted(results, key=lambda r: r["full_name"])
+            return _rooms_result(results)
         # location=None and cache returned nothing — fall through to live API
 
     # Slow path: live API scan (requires location)
@@ -1585,7 +1696,7 @@ async def search_rooms(
                 if r.get("id") is not None
             ]
             if rooms:
-                return sorted(rooms, key=lambda r: r["full_name"])
+                return _rooms_result(rooms)
         except IndicoError:
             pass  # fall through to reservation-based scan
 
@@ -1628,28 +1739,28 @@ async def search_rooms(
         msg += ". The location may have no bookings in the past year, or the name may be wrong."
         raise ValueError(msg)
 
-    return sorted(seen.values(), key=lambda r: r["full_name"])
+    return _rooms_result(seen.values())
 
 
-@app.tool()
+@app.tool(annotations=_reader("Find free rooms"))
 async def find_available_rooms(
     location: Annotated[
         str,
         Field(description="Indico location/building name (e.g. 'AlbaNova', 'CERN')."),
     ],
-    date: Annotated[str, Field(description="Date to check, YYYY-MM-DD.")],
+    date: Annotated[date_, Field(description="Date to check (YYYY-MM-DD).")],
     from_time: Annotated[
-        str, Field(description="Start of desired window, HH:MM (24-hour).")
+        time_, Field(description="Start of desired window (HH:MM, 24-hour).")
     ],
     to_time: Annotated[
-        str, Field(description="End of desired window, HH:MM (24-hour).")
+        time_, Field(description="End of desired window (HH:MM, 24-hour).")
     ],
     name_filter: Annotated[
         str | None,
         Field(description="Optional room name fragment to narrow the search."),
     ] = None,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[Room]:
     """
     List rooms that are NOT already booked in a given time window.
 
@@ -1666,24 +1777,16 @@ async def find_available_rooms(
     """
     client = _client(instance)
 
-    # Validate date and time inputs before making any API calls.
-    try:
-        # Parsed only to validate the format; the naive values are discarded.
-        datetime_.strptime(date, "%Y-%m-%d")  # noqa: DTZ007
-        datetime_.strptime(from_time, "%H:%M")  # noqa: DTZ007
-        datetime_.strptime(to_time, "%H:%M")  # noqa: DTZ007
-    except ValueError as exc:
-        msg = (
-            f"Invalid date or time format: {exc}. "
-            "Expected date=YYYY-MM-DD, from_time/to_time=HH:MM."
-        )
-        raise ValueError(msg) from exc
+    # The schema validates the date and time formats; the order is checked here.
     if from_time >= to_time:
-        msg = f"from_time ({from_time}) must be earlier than to_time ({to_time})."
+        msg = (
+            f"from_time ({from_time:%H:%M}) must be earlier than "
+            f"to_time ({to_time:%H:%M})."
+        )
         raise ValueError(msg)
 
-    from_dt = f"{date}T{from_time}"
-    to_dt = f"{date}T{to_time}"
+    from_dt = f"{date.isoformat()}T{from_time:%H:%M}"
+    to_dt = f"{date.isoformat()}T{to_time:%H:%M}"
 
     # Discover all known rooms from a broad reservation window, and check
     # conflicts in the specific window — two calls in parallel.
@@ -1752,20 +1855,22 @@ async def find_available_rooms(
         if isinstance(raw.get("room"), dict)
     }
 
-    return [
-        r
-        for r in sorted(all_rooms.values(), key=lambda r: r["full_name"])
-        if r["id"] not in booked_ids
-    ]
+    return _rooms_result(r for r in all_rooms.values() if r["id"] not in booked_ids)
 
 
-@app.tool()
+@app.tool(annotations=_reader("List room reservations"))
 async def get_room_reservations(
     location: Annotated[str, Field(description="Indico location/building name.")],
-    from_dt: Annotated[str, Field(description="Start of window, YYYY-MM-DDTHH:MM.")],
-    to_dt: Annotated[str, Field(description="End of window, YYYY-MM-DDTHH:MM.")],
+    from_dt: Annotated[
+        NaiveDatetime,
+        Field(description="Start of window (YYYY-MM-DDTHH:MM, local time, no offset)."),
+    ],
+    to_dt: Annotated[
+        NaiveDatetime,
+        Field(description="End of window (YYYY-MM-DDTHH:MM, local time, no offset)."),
+    ],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> list[dict[str, Any]]:
+) -> ListResult[Reservation]:
     """
     List all confirmed room reservations in a location within a time window.
 
@@ -1776,15 +1881,36 @@ async def get_room_reservations(
     try:
         data = await client.export(
             f"reservation/{_enc(location)}",
-            **{"from": from_dt, "to": to_dt, "cancelled": "no", "rejected": "no"},
+            **{
+                "from": f"{from_dt:%Y-%m-%dT%H:%M}",
+                "to": f"{to_dt:%Y-%m-%dT%H:%M}",
+                "cancelled": "no",
+                "rejected": "no",
+            },
         )
     except IndicoError as e:
         raise ValueError(str(e)) from e
 
-    return [normalize_reservation(r) for r in extract_results(data)]
+    reservations = [
+        Reservation.model_validate(normalize_reservation(r))
+        for r in extract_results(data)
+    ]
+    return ListResult[Reservation](
+        items=reservations, **_paging(0, len(reservations), len(reservations))
+    )
 
 
-@app.tool(tags={WRITE_TAG})
+@app.tool(
+    tags={WRITE_TAG},
+    annotations=ToolAnnotations(
+        title="Book a room",
+        read_only_hint=False,
+        destructive_hint=False,
+        # A repeat creates a second booking.
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)
 async def book_room(
     room_id: Annotated[
         int,
@@ -1792,11 +1918,14 @@ async def book_room(
             description="Indico room ID (from search_rooms or find_available_rooms)."
         ),
     ],
-    from_dt: Annotated[str, Field(description="Booking start, YYYY-MM-DDTHH:MM.")],
+    from_dt: Annotated[
+        NaiveDatetime,
+        Field(description="Booking start (YYYY-MM-DDTHH:MM, local time, no offset)."),
+    ],
     to_dt: Annotated[
-        str,
+        NaiveDatetime,
         Field(
-            description="Booking end, YYYY-MM-DDTHH:MM. Must be on the same day as start."
+            description="Booking end (YYYY-MM-DDTHH:MM, local time). Must be on the same day as start."
         ),
     ],
     reason: Annotated[str, Field(description="Reason for the booking.")],
@@ -1821,7 +1950,7 @@ async def book_room(
         ),
     ] = False,
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> BookingResult:
     """
     Create a room booking in Indico.
 
@@ -1849,50 +1978,55 @@ async def book_room(
     successful. When dry_run=True, returns the parameters that would have been sent
     without making any API call.
     """
-    # Validate datetime inputs regardless of dry_run.
-    try:
-        start = datetime_.fromisoformat(from_dt)
-        end = datetime_.fromisoformat(to_dt)
-    except ValueError as exc:
-        msg = f"Invalid datetime format: {exc}. Expected YYYY-MM-DDTHH:MM."
-        raise ValueError(msg) from exc
-    if start >= end:
-        msg = f"Booking start ({from_dt}) must be before booking end ({to_dt})."
+    # Validate datetime inputs regardless of dry_run. The schema checks the
+    # format; the order and the single day are checked here.
+    start = f"{from_dt:%Y-%m-%dT%H:%M}"
+    end = f"{to_dt:%Y-%m-%dT%H:%M}"
+    if from_dt >= to_dt:
+        msg = f"Booking start ({start}) must be before booking end ({end})."
         raise ValueError(msg)
-    if start.date() != end.date():
+    if from_dt.date() != to_dt.date():
         msg = (
-            f"Start ({from_dt}) and end ({to_dt}) must be on the same day. "
+            f"Start ({start}) and end ({end}) must be on the same day. "
             "Multi-day bookings must be created via the Indico web interface."
         )
         raise ValueError(msg)
 
-    # Build the API payload first; booking_params derives from it for dry_run output.
+    # Build the API payload first; the result's booking derives from it.
     api_params: dict[str, Any] = {
         "roomid": room_id,
-        "from": from_dt,
-        "to": to_dt,
+        "from": start,
+        "to": end,
         "reason": reason,
     }
     if booked_for is not None:
         api_params["username"] = booked_for
 
+    # A user-readable summary rather than the raw API key names.
+    booking = BookingRequest(
+        room_id=room_id, start=start, end=end, reason=reason, booked_for=booked_for
+    )
     if dry_run:
-        # Return a user-readable summary rather than the raw API key names.
-        display = {
-            "room_id": room_id,
-            "from": from_dt,
-            "to": to_dt,
-            "reason": reason,
-        }
-        if booked_for is not None:
-            display["booked_for"] = booked_for
-        return {"dry_run": True, "would_book": display}
+        return BookingResult(dry_run=True, booking=booking)
 
     client = _client(instance)
     try:
-        return await client.post_form("roomBooking/bookRoom.json", **api_params)
+        response = await client.post_form("roomBooking/bookRoom.json", **api_params)
     except IndicoError as e:
         raise ValueError(str(e)) from e
+    # Indico's HTTP API answers {"reservationID": ...}, inside its usual
+    # {"results": ...} envelope.
+    results = response.get("results")
+    reservation_id = (results if isinstance(results, dict) else response).get(
+        "reservationID"
+    )
+    return BookingResult(
+        dry_run=False,
+        booking=booking,
+        reservation_id=reservation_id,
+        # Kept whole only when it carries no reservation ID, so nothing is lost.
+        indico_response=None if reservation_id is not None else response,
+    )
 
 
 # The default (stdio, read-write) tool set comes from the same code that

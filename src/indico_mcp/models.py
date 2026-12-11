@@ -7,13 +7,21 @@ These helpers flatten it into clean dicts that are easy for agents to work with.
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, Generic, Literal, TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def _date_str(d: dict[str, Any] | str | None) -> str | None:
-    """Convert Indico {date, time, tz} dict or plain string to ISO-ish string."""
+    """Convert an Indico {date, time, tz} dict to an ISO 8601 string.
+
+    With a known time zone the result carries its UTC offset
+    ("2024-07-22T19:00:00+02:00"), so it is unambiguous on its own. An unknown
+    zone name (or none) gives the local time without an offset, as Indico
+    sent it; a plain string or a date alone is returned unchanged.
+    """
     if d is None:
         return None
     if isinstance(d, str):
@@ -21,9 +29,15 @@ def _date_str(d: dict[str, Any] | str | None) -> str | None:
     date = d.get("date", "")
     time = d.get("time", "")
     tz = d.get("tz", "")
-    if date and time:
-        return f"{date}T{time} ({tz})" if tz else f"{date}T{time}"
-    return date or None
+    if not (date and time):
+        return date or None
+    local = datetime.fromisoformat(f"{date}T{time}")
+    if tz:
+        try:
+            return local.replace(tzinfo=ZoneInfo(tz)).isoformat()
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return local.isoformat()
 
 
 def _person_name(p: dict[str, Any]) -> str:
@@ -62,8 +76,8 @@ def normalize_event(
         "start": _date_str(raw.get("startDate")),
         "end": _date_str(raw.get("endDate")),
         "timezone": raw.get("timezone"),
-        "location": raw.get("location"),
-        "room": raw.get("roomFullname") or raw.get("room"),
+        "location": raw.get("location") or None,
+        "room": raw.get("roomFullname") or raw.get("room") or None,
         "category": raw.get("category"),
         "category_id": raw.get("categoryId"),
         "description": raw.get("description") or None,
@@ -88,6 +102,7 @@ def normalize_contribution(
     """Flatten a contribution from the export API."""
     speakers = [_person_name(p) for p in raw.get("speakers", [])]
     authors = [_person_name(p) for p in raw.get("primaryauthors", [])]
+    session = raw.get("session")
     attachments: list[dict[str, Any]] = []
     if include_attachments:
         for folder in raw.get("folders", []):
@@ -100,16 +115,18 @@ def normalize_contribution(
     contrib: dict[str, Any] = {
         "id": raw.get("id"),
         "title": raw.get("title"),
+        "type": raw.get("type") or None,
+        "url": raw.get("url"),
         "start": _date_str(raw.get("startDate")),
-        "duration": raw.get("duration"),
-        "location": raw.get("location"),
-        "room": raw.get("roomFullname") or raw.get("room"),
-        "session_id": raw.get("session", {}).get("id")
-        if isinstance(raw.get("session"), dict)
-        else raw.get("session"),
-        "session_title": raw.get("session", {}).get("title")
-        if isinstance(raw.get("session"), dict)
-        else None,
+        # The export API gives contribution durations in minutes.
+        "duration_minutes": raw.get("duration"),
+        "location": raw.get("location") or None,
+        "room": raw.get("roomFullname") or raw.get("room") or None,
+        "session_id": session.get("id") if isinstance(session, dict) else None,
+        # Indico 3 exports the session as its title alone; older versions as a dict.
+        "session_title": session.get("title")
+        if isinstance(session, dict)
+        else session or None,
         "track": raw.get("track"),
         "speakers": speakers or None,
         "authors": authors or None,
@@ -139,8 +156,8 @@ def normalize_session(
         "title": raw.get("title"),
         "start": _date_str(raw.get("startDate")),
         "end": _date_str(raw.get("endDate")),
-        "location": raw.get("location"),
-        "room": raw.get("roomFullname") or raw.get("room"),
+        "location": raw.get("location") or None,
+        "room": raw.get("roomFullname") or raw.get("room") or None,
         "conveners": conveners or None,
         "contributions": contributions or None,
     }
@@ -177,7 +194,7 @@ def normalize_attachment(raw: dict[str, Any]) -> dict[str, Any]:
     if raw.get("type") == "file":
         attachment["filename"] = raw.get("filename")
         attachment["content_type"] = raw.get("content_type")
-        attachment["size"] = raw.get("size")
+        attachment["size_bytes"] = raw.get("size")
     # Link-specific fields
     if raw.get("type") == "link":
         attachment["link_url"] = raw.get("link_url")
@@ -228,6 +245,291 @@ def normalize_reservation(raw: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in reservation.items() if v is not None}
 
 
+# ---------------------------------------------------------------------------
+# Tool result models: each tool's outputSchema and structuredContent (AF guide
+# O1, O3). The normalize_* helpers above build the dicts these validate.
+# ---------------------------------------------------------------------------
+
+ISO_DATETIME = (
+    "ISO 8601: a date and time with its UTC offset, or a date alone for "
+    "events without a time."
+)
+
+
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+def _optional(description: str) -> Any:
+    """An optional result field, left out of the result when it has no value."""
+    return Field(default=None, description=description, exclude_if=_is_none)
+
+
+class _Result(BaseModel):
+    """Base for result models: a field Indico adds is a test failure, not a leak."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class ListResult(_Result, Generic[T]):
+    """The envelope every listing tool returns."""
+
+    items: list[T] = Field(description="The records on this page.")
+    total: int | None = _optional(
+        "How many records match in all, when Indico reports it."
+    )
+    offset: int = Field(default=0, description="Index of the first record returned.")
+    truncated: bool = Field(
+        description="True when more records match than were returned."
+    )
+    next_offset: int | None = _optional(
+        "Pass as `offset` to get the next page; absent on the last page."
+    )
+    note: str | None = _optional(
+        "Why the result is truncated or empty, and how to continue."
+    )
+
+
+class Note(_Result):
+    """Built-in minutes of an event, contribution or session block."""
+
+    html: str | None = _optional("The minutes, as the HTML Indico stores.")
+    url: str | None = _optional("Link to the minutes in Indico.")
+    modified: str | None = _optional("Last change, ISO 8601.")
+
+
+class Attachment(_Result):
+    """A file or link attached to an event, contribution or subcontribution."""
+
+    id: int
+    title: str | None = _optional("Attachment title.")
+    type: Literal["file", "link"] | None = _optional("A file or a link.")
+    download_url: str | None = _optional(
+        "The file's URL; pass it as `download_url` to fetch the file."
+    )
+    description: str | None = _optional("Description.")
+    modified: str | None = _optional("Last change, ISO 8601.")
+    is_protected: bool | None = _optional(
+        "True when access is restricted; confirm with the user before reading it."
+    )
+    filename: str | None = _optional("File name (files only).")
+    content_type: str | None = _optional("MIME type (files only).")
+    size_bytes: int | None = _optional("File size in bytes (files only).")
+    link_url: str | None = _optional("Target URL (links only).")
+    folder: str | None = _optional("Title of the folder holding it.")
+    event_id: int | None = _optional("Event it belongs to.")
+    contribution_id: int | None = _optional("Contribution it belongs to.")
+    contribution_title: str | None = _optional("Title of that contribution.")
+    subcontribution_id: int | None = _optional("Subcontribution it belongs to.")
+    subcontribution_title: str | None = _optional("Title of that subcontribution.")
+
+
+class Contribution(_Result):
+    """A talk or other contribution in an event."""
+
+    id: int = Field(description="Contribution number within its event.")
+    title: str | None = _optional("Title.")
+    type: str | None = _optional("Contribution type, e.g. 'Plenary talk'.")
+    url: str | None = _optional("Link to the contribution in Indico.")
+    start: str | None = _optional(f"Start time. {ISO_DATETIME}")
+    duration_minutes: int | None = _optional("Scheduled length in minutes.")
+    location: str | None = _optional("Location.")
+    room: str | None = _optional("Room.")
+    session_id: int | None = _optional("Session ID (older Indico versions only).")
+    session_title: str | None = _optional("Session it is scheduled in.")
+    track: str | None = _optional("Track.")
+    speakers: list[str] | None = _optional("Speaker names.")
+    authors: list[str] | None = _optional("Primary author names.")
+    abstract: str | None = _optional("Abstract or description.")
+    keywords: list[str] | None = _optional("Keywords.")
+    attachments: list[Attachment] | None = _optional(
+        "Attached files and links, when requested."
+    )
+    note: Note | None = _optional("Built-in minutes, when requested.")
+
+
+class CategoryContribution(Contribution):
+    """A contribution with the event it belongs to."""
+
+    event_id: int | None = _optional("Event ID; pass to get_event_details.")
+    event_title: str | None = _optional("Event title.")
+    event_start: str | None = _optional(f"Event start. {ISO_DATETIME}")
+
+
+class Event(_Result):
+    """An Indico event (meeting, lecture or conference)."""
+
+    id: int = Field(description="Event ID; pass to get_event_details and similar.")
+    title: str | None = _optional("Title.")
+    type: str | None = _optional("Event type, e.g. 'meeting' or 'conference'.")
+    url: str | None = _optional("Link to the event in Indico.")
+    start: str | None = _optional(f"Start. {ISO_DATETIME}")
+    end: str | None = _optional(f"End. {ISO_DATETIME}")
+    timezone: str | None = _optional("The event's own time zone (IANA name).")
+    location: str | None = _optional("Location.")
+    room: str | None = _optional("Room.")
+    category: str | None = _optional("Title of the category holding the event.")
+    category_id: int | None = _optional(
+        "Category ID; pass to search_category_events or get_category_contributions."
+    )
+    description: str | None = _optional("Description (HTML).")
+    note: Note | None = _optional("Built-in minutes, when requested.")
+
+
+class EventDetails(Event):
+    """An event with its contributions."""
+
+    contributions: list[Contribution] = Field(
+        default_factory=list, description="The event's contributions."
+    )
+
+
+class Session(_Result):
+    """A session block of an event, with its contributions."""
+
+    id: int = Field(description="Session block ID.")
+    title: str | None = _optional("Title.")
+    start: str | None = _optional(f"Start. {ISO_DATETIME}")
+    end: str | None = _optional(f"End. {ISO_DATETIME}")
+    location: str | None = _optional("Location.")
+    room: str | None = _optional("Room.")
+    conveners: list[str] | None = _optional("Convener names.")
+    contributions: list[Contribution] | None = _optional("Contributions in this block.")
+    note: Note | None = _optional("Built-in minutes, when requested.")
+
+
+class Category(_Result):
+    """A category found by name."""
+
+    id: int = Field(description="Category ID.")
+    title: str | None = _optional("Title.")
+    path: str | None = _optional("Breadcrumb path from the root, ' > '-separated.")
+    has_events: bool | None = _optional("True when it holds events directly.")
+    has_children: bool | None = _optional("True when it has subcategories.")
+    event_count: int | None = _optional("Events in it and all its subcategories.")
+    is_protected: bool | None = _optional("True when access is restricted.")
+
+
+class SubcategorySample(_Result):
+    """A subcategory seen among a category's events."""
+
+    id: int = Field(description="Category ID.")
+    title: str | None = _optional("Title.")
+    sampled_event_count: int = Field(
+        description="Events from this category in the sampled batch."
+    )
+
+
+class CategoryRef(_Result):
+    """A category's ID and title."""
+
+    id: int = Field(description="Category ID.")
+    title: str | None = _optional("Title.")
+
+
+class CategoryInfo(_Result):
+    """Result of list_category_info."""
+
+    id: int = Field(description="Category ID.")
+    title: str | None = _optional("Title.")
+    parent_id: int | None = _optional("Parent category ID; absent for the root.")
+    subcategories: list[CategoryRef] | None = _optional("Direct subcategories.")
+    event_count: int | None = _optional(
+        "Events in the category, when only the export API answered."
+    )
+    note: str | None = _optional("What is missing and where to look instead.")
+
+
+class InstanceList(_Result):
+    """Result of list_instances."""
+
+    default: str = Field(description="Instance used when `instance` is omitted.")
+    instances: list[str] = Field(description="Names accepted by `instance`.")
+
+
+class Room(_Result):
+    """A bookable room."""
+
+    id: int = Field(description="Numeric room ID, which booking a room needs.")
+    full_name: str = Field(description="Room name as Indico shows it.")
+    location: str | None = _optional("Room booking location (site) holding it.")
+
+
+class Reservation(_Result):
+    """A room reservation."""
+
+    id: int = Field(description="Reservation ID.")
+    room_id: int | None = _optional("Room ID.")
+    room_name: str | None = _optional("Room name.")
+    start: str | None = _optional(f"Start. {ISO_DATETIME}")
+    end: str | None = _optional(f"End. {ISO_DATETIME}")
+    booked_for: str | None = _optional("Name of the person it is booked for.")
+    reason: str | None = _optional("Reason given for the booking.")
+    is_confirmed: bool | None = _optional("False while the booking awaits approval.")
+
+
+class RoomLocations(_Result):
+    """Result of list_room_locations."""
+
+    locations: list[str] = Field(description="Location names to pass as `location`.")
+    cache_updated: str | None = _optional(
+        "Date the local rooms catalogue was built (ISO 8601)."
+    )
+    cache_age_days: int | None = _optional("Age of that catalogue in days.")
+    next_step: str | None = _optional("What to do when no locations are known.")
+
+
+class LocationRooms(_Result):
+    """Rooms found at one location by discover_rooms."""
+
+    location: str = Field(description="Location name.")
+    room_count: int = Field(description="Rooms found there.")
+
+
+class DiscoveredRooms(_Result):
+    """Result of discover_rooms."""
+
+    cache_path: str = Field(description="Where the rooms catalogue was saved.")
+    room_count: int = Field(description="Rooms found across all scanned locations.")
+    locations: list[LocationRooms] = Field(description="Rooms found per location.")
+    errors: list[str] = Field(
+        default_factory=list, description="Locations that could not be scanned."
+    )
+
+
+class DownloadedFile(_Result):
+    """Result of download_attachment."""
+
+    path: str = Field(description="Local path the file was saved to.")
+    filename: str = Field(description="File name.")
+    content_type: str = Field(description="MIME type Indico declared.")
+    size_bytes: int = Field(description="File size in bytes.")
+
+
+class BookingRequest(_Result):
+    """The booking book_room submits."""
+
+    room_id: int = Field(description="Room ID.")
+    start: str = Field(description="Booking start, local time at the room.")
+    end: str = Field(description="Booking end, local time at the room.")
+    reason: str = Field(description="Reason for the booking.")
+    booked_for: str | None = _optional("Indico username it is booked for.")
+
+
+class BookingResult(_Result):
+    """Result of book_room."""
+
+    dry_run: bool = Field(description="True when nothing was booked.")
+    booking: BookingRequest = Field(description="What was (or would be) booked.")
+    reservation_id: int | None = _optional("ID of the reservation Indico created.")
+    indico_response: dict[str, Any] | None = _optional(
+        "Indico's reply, when it carries no reservation ID."
+    )
+
+
 class AttachmentContent(BaseModel):
     """Structured result of get_attachment_content: the file's metadata.
 
@@ -237,7 +539,7 @@ class AttachmentContent(BaseModel):
 
     filename: str
     content_type: str = Field(description="MIME type, without parameters.")
-    size: int = Field(
+    size_bytes: int = Field(
         description=(
             "File size in bytes. When content_included is false and Indico did not "
             "declare the length, a lower bound."

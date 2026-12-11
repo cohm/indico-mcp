@@ -1,4 +1,5 @@
 import re
+from datetime import date
 from typing import Any
 
 import httpx
@@ -38,27 +39,42 @@ async def test_server_starts_and_registers_documented_tools(monkeypatch):
     documented = set(re.findall(r"^  (\w+)\s+—", server.__doc__, re.MULTILINE))
     # stdio is the default transport; HTTP-only tools stay hidden here.
     assert registered == documented - {"get_attachment_content"}
-    assert instances.data == {"default": "default", "instances": ["default"]}
+    assert instances.structured_content == {
+        "default": "default",
+        "instances": ["default"],
+    }
 
 
 async def test_get_event_contributions_pagination(monkeypatch):
     contribs = [{"id": i, "title": f"Talk {i}"} for i in range(5)]
     use_fake(monkeypatch, {"results": [{"id": "1", "contributions": contribs}]})
 
-    page = await server.get_event_contributions(1, limit=2, offset=2)
-    assert [c["id"] for c in page["items"]] == [2, 3]
-    assert page["pagination"] == {
+    page = (await server.get_event_contributions(1, limit=2, offset=2)).model_dump(
+        mode="json"
+    )
+    assert [c["id"] for c in page.pop("items")] == [2, 3]
+    assert page == {
         "total": 5,
-        "returned": 2,
-        "limit": 2,
         "offset": 2,
-        "has_more": True,
+        "truncated": True,
         "next_offset": 4,
+        "note": "Showing 2 of 5 (offset=2). Pass offset=4 to see more.",
     }
 
     last = await server.get_event_contributions(1, limit=2, offset=4)
-    assert last["pagination"]["has_more"] is False
-    assert last["pagination"]["next_offset"] is None
+    assert [c.id for c in last.items] == [4]
+    assert last.truncated is False
+    assert last.next_offset is None
+
+
+async def test_get_event_contributions_offset_past_the_end_is_empty(monkeypatch):
+    contribs = [{"id": i, "title": f"Talk {i}"} for i in range(5)]
+    use_fake(monkeypatch, {"results": [{"id": "1", "contributions": contribs}]})
+
+    page = await server.get_event_contributions(1, limit=2, offset=9)
+
+    assert page.items == []
+    assert (page.total, page.offset, page.truncated) == (5, 9, False)
 
 
 async def test_get_event_details_not_found(monkeypatch):
@@ -83,15 +99,19 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
         },
     )
     result = await server.get_category_contributions(5, limit=9999)
-    assert result == [
-        {
-            "id": 1,
-            "title": "Talk",
-            "event_id": "7",
-            "event_title": "Seminar",
-            "event_start": "2026-01-02",
-        }
-    ]
+    assert result.model_dump(mode="json") == {
+        "items": [
+            {
+                "id": 1,
+                "title": "Talk",
+                "event_id": 7,
+                "event_title": "Seminar",
+                "event_start": "2026-01-02",
+            }
+        ],
+        "offset": 0,
+        "truncated": False,
+    }
     resource, params = fake.calls[0]
     assert resource == "categ/5"
     assert params["detail"] == "contributions"
@@ -130,8 +150,8 @@ async def test_read_only_list_room_locations_gives_a_next_step(monkeypatch, tmp_
     server.set_read_only(True)
     async with Client(server.app) as c:
         result = await c.call_tool("list_room_locations", {})
-    assert result.data["locations"] == []
-    assert "discover_rooms" not in result.data["next_step"]
+    assert result.structured_content["locations"] == []
+    assert "discover_rooms" not in result.structured_content["next_step"]
 
 
 async def test_stdio_book_room_keeps_booked_for(monkeypatch):
@@ -237,12 +257,9 @@ async def test_find_events_by_title_uses_title_search_then_event_export():
 
     result = await server.find_events_by_title("ICHEP 2024", limit=5)
 
-    assert [(e["id"], e["category_id"]) for e in result["items"]] == [
-        ("2", 6725),
-        ("1", 7),
-    ]
-    assert result["truncated"] is False
-    assert result["note"] is None
+    assert [(e.id, e.category_id) for e in result.items] == [(2, 6725), (1, 7)]
+    assert result.truncated is False
+    assert result.note is None
     assert dict(search.calls.last.request.url.params) == {
         "limit": "5",
         "order": "start",
@@ -267,13 +284,13 @@ async def test_find_events_by_title_applies_dates_via_event_export():
 
     result = await server.find_events_by_title(
         "ICHEP",
-        from_date="2024-01-01",
-        to_date="2024-12-31",
+        from_date=date(2024, 1, 1),
+        to_date=date(2024, 12, 31),
         limit=1,
     )
 
-    assert [e["id"] for e in result["items"]] == ["2"]
-    assert result["truncated"] is False
+    assert [e.id for e in result.items] == [2]
+    assert result.truncated is False
     assert search.calls.last.request.url.params["limit"] == "100"
     assert dict(details.calls.last.request.url.params) == {
         "from": "2024-01-01",
@@ -287,7 +304,7 @@ async def test_find_events_by_title_no_matches():
     respx.get(f"{BASE}/export/event/search/nothing.json").mock(
         return_value=export_result([])
     )
-    assert (await server.find_events_by_title("nothing"))["items"] == []
+    assert (await server.find_events_by_title("nothing")).items == []
     assert len(respx.calls) == 1
 
 
@@ -311,8 +328,8 @@ async def test_search_events_by_keyword_uses_search_api_pages():
 
     result = await server.search_events_by_keyword("higgs", limit=3)
 
-    assert [e["id"] for e in result["items"]] == ["11", "12", "13"]
-    assert result["truncated"] is False
+    assert [e.id for e in result.items] == [11, 12, 13]
+    assert result.truncated is False
     assert [dict(c.request.url.params) for c in search.calls] == [
         {"q": "higgs", "type": "event", "page": "1"},
         {"q": "higgs", "type": "event", "page": "2"},
@@ -333,7 +350,7 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
 
     result = await server.search_events_by_keyword("higgs", limit=2)
 
-    assert [e["id"] for e in result["items"]] == ["5"]
+    assert [e.id for e in result.items] == [5]
     assert legacy.calls.last.request.url.params["limit"] == "2"
 
 
@@ -370,7 +387,8 @@ async def test_list_category_info_uses_category_info_endpoint():
         )
     )
 
-    assert await server.list_category_info(6725) == {
+    info = await server.list_category_info(6725)
+    assert info.model_dump(mode="json") == {
         "id": 6725,
         "title": "Conferences",
         "parent_id": 6741,
@@ -386,8 +404,9 @@ async def test_list_category_info_falls_back_to_export_on_405():
 
     info = await server.list_category_info(6725)
 
-    assert info["id"] == 6725
-    assert "not available" in info["note"]
+    assert info.id == 6725
+    assert info.event_count == 0
+    assert "not available" in (info.note or "")
 
 
 @respx.mock
@@ -458,12 +477,12 @@ async def test_find_events_by_title_announces_full_date_window():
     )
 
     result = await server.find_events_by_title(
-        "meeting", from_date="2010-01-01", to_date="2010-12-31"
+        "meeting", from_date=date(2010, 1, 1), to_date=date(2010, 12, 31)
     )
 
-    assert [e["id"] for e in result["items"]] == ["1"]
-    assert result["truncated"] is True
-    assert "100 most recent" in result["note"]
+    assert [e.id for e in result.items] == [1]
+    assert result.truncated is True
+    assert "100 most recent" in (result.note or "")
 
 
 @respx.mock
@@ -487,9 +506,9 @@ async def test_search_events_by_keyword_page_cap():
     result = await server.search_events_by_keyword("higgs", limit=50)
 
     assert search.call_count == server._MAX_SEARCH_PAGES
-    assert len(result["items"]) == server._MAX_SEARCH_PAGES
-    assert result["truncated"] is True
-    assert "search pages" in result["note"]
+    assert len(result.items) == server._MAX_SEARCH_PAGES
+    assert result.truncated is True
+    assert "search pages" in (result.note or "")
 
 
 @respx.mock
@@ -524,4 +543,4 @@ async def test_search_events_by_keyword_empty_pages_stop_at_cap():
     result = await server.search_events_by_keyword("higgs")
 
     assert search.call_count == server._MAX_SEARCH_PAGES
-    assert result["items"] == []
+    assert result.items == []

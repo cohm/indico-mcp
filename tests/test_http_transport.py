@@ -213,7 +213,7 @@ async def test_malformed_token_check_reply_is_503_not_500(indico_mcp_url, caplog
 async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("get_event_details", {"event_id": 42})
-    assert result.data["title"] == "Weekly meeting"
+    assert result.structured_content["title"] == "Weekly meeting"
     assert fake_indico.export_auth == [f"Bearer {GOOD}"]
 
 
@@ -340,7 +340,7 @@ async def test_get_attachment_content_returns_the_file_inline(
     assert result.structured_content == {
         "filename": "slides.pdf",
         "content_type": "application/pdf",
-        "size": len(PDF_BYTES),
+        "size_bytes": len(PDF_BYTES),
         "url": url,
         "content_included": True,
         "next_step": None,
@@ -356,7 +356,7 @@ async def test_get_attachment_content_declares_an_object_output_schema(indico_mc
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "get_attachment_content"]
     assert tool.output_schema["type"] == "object"
-    assert {"filename", "content_type", "size", "url"} <= set(
+    assert {"filename", "content_type", "size_bytes", "url"} <= set(
         tool.output_schema["properties"]
     )
 
@@ -380,7 +380,7 @@ async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and
         "application/pdf",
         url,
     )
-    assert meta["size"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
+    assert meta["size_bytes"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
     assert url in meta["next_step"]
     assert [b.type for b in result.content] == ["text"]
 
@@ -400,7 +400,7 @@ async def test_http_mode_never_reads_a_rooms_cache_file(
     with serve(server.app.http_app(stateless_http=True), port):
         async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
             result = await c.call_tool("list_room_locations", {})
-    assert result.data == {"locations": ["Configured Site"]}
+    assert result.structured_content == {"locations": ["Configured Site"]}
 
 
 # --- no text names a tool the caller cannot see ------------------------------
@@ -437,9 +437,9 @@ async def test_list_room_locations_without_configuration_gives_a_next_step(
     # tool must still answer, without pointing at a tool the caller cannot see.
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("list_room_locations", {})
-    assert result.data["locations"] == []
-    assert "INDICO_ROOM_LOCATIONS" in result.data["next_step"]
-    assert "search_rooms" in result.data["next_step"]
+    assert result.structured_content["locations"] == []
+    assert "INDICO_ROOM_LOCATIONS" in result.structured_content["next_step"]
+    assert "search_rooms" in result.structured_content["next_step"]
 
 
 async def test_search_rooms_without_location_names_the_location_argument(

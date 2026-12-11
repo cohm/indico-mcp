@@ -1,6 +1,9 @@
 import pytest
+from pydantic import ValidationError
 
 from indico_mcp.models import (
+    Event,
+    ListResult,
     _date_str,
     _person_name,
     extract_results,
@@ -18,9 +21,23 @@ from indico_mcp.models import (
     [
         (None, None),
         ("2026-01-02", "2026-01-02"),
+        # ISO 8601 with the zone's UTC offset on that date (O3).
         (
             {"date": "2026-01-02", "time": "09:30:00", "tz": "Europe/Zurich"},
-            "2026-01-02T09:30:00 (Europe/Zurich)",
+            "2026-01-02T09:30:00+01:00",
+        ),
+        (
+            {"date": "2024-07-22", "time": "19:00:00", "tz": "Europe/Zurich"},
+            "2024-07-22T19:00:00+02:00",
+        ),
+        (
+            {"date": "2026-01-02", "time": "11:30:24.136605", "tz": "UTC"},
+            "2026-01-02T11:30:24.136605+00:00",
+        ),
+        # An unknown zone name keeps the local time, without a made-up offset.
+        (
+            {"date": "2026-01-02", "time": "09:30:00", "tz": "Not/AZone"},
+            "2026-01-02T09:30:00",
         ),
         ({"date": "2026-01-02", "time": "09:30:00"}, "2026-01-02T09:30:00"),
         ({"date": "2026-01-02"}, "2026-01-02"),
@@ -60,7 +77,7 @@ def test_normalize_event_flattens_and_drops_empty_fields():
     assert event == {
         "id": "42",
         "title": "Group meeting",
-        "start": "2026-01-02T10:00:00 (UTC)",
+        "start": "2026-01-02T10:00:00+00:00",
         "room": "Room 1 (Building A)",
         "category_id": 7,
     }
@@ -96,9 +113,21 @@ def test_normalize_contribution_people_and_session():
 
 
 def test_normalize_contribution_plain_session_value():
+    # Indico 3 exports a contribution's session as its title alone.
     contrib = normalize_contribution({"id": 1, "session": "Morning"})
-    assert contrib["session_id"] == "Morning"
-    assert "session_title" not in contrib
+    assert contrib["session_title"] == "Morning"
+    assert "session_id" not in contrib
+
+
+def test_normalize_contribution_duration_is_in_minutes():
+    contrib = normalize_contribution({"id": 1, "duration": 45})
+    assert contrib["duration_minutes"] == 45
+    assert "duration" not in contrib
+
+
+def test_normalize_contribution_drops_empty_strings():
+    contrib = normalize_contribution({"id": 1, "location": "", "room": "", "type": ""})
+    assert contrib == {"id": 1}
 
 
 def test_normalize_contribution_attachments_only_on_request():
@@ -161,7 +190,7 @@ def test_normalize_attachment_file_and_link():
         "title": "slides",
         "filename": "s.pdf",
         "content_type": "application/pdf",
-        "size": 10,
+        "size_bytes": 10,
     }
 
     link_att = normalize_attachment(
@@ -223,3 +252,21 @@ def test_normalize_reservation():
 )
 def test_extract_results(response, expected):
     assert extract_results(response) == expected
+
+
+def test_result_models_leave_out_absent_fields():
+    page = ListResult[Event](items=[Event(id=1)], truncated=False)
+    assert page.model_dump(mode="json") == {
+        "items": [{"id": 1}],
+        "offset": 0,
+        "truncated": False,
+    }
+
+
+def test_result_models_coerce_exported_string_ids():
+    assert Event.model_validate({"id": "1291157"}).id == 1291157
+
+
+def test_result_models_refuse_unknown_fields():
+    with pytest.raises(ValidationError):
+        Event.model_validate({"id": 1, "creator": {}})
