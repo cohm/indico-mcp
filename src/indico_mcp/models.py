@@ -261,7 +261,7 @@ def _is_none(value: object) -> bool:
 
 
 def _optional(description: str) -> Any:
-    """An optional result field, left out of the result when it has no value."""
+    """Return an optional result field, left out of the result when it has no value."""
     return Field(default=None, description=description, exclude_if=_is_none)
 
 
