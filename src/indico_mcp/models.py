@@ -379,6 +379,37 @@ class CategoryContribution(Contribution):
     event_start: str | None = _optional(f"Event start. {ISO_DATETIME}")
 
 
+class ZoomMeeting(_Result):
+    """A Zoom room as displayed on the event's public videoconference page."""
+
+    scope: str = Field(description="Event, session, contribution, or unknown.")
+    linked_title: str | None = _optional("Title of the associated agenda item.")
+    name: str | None = _optional("Displayed room name.")
+    join_url: str | None = _optional("Displayed Zoom join URL.")
+    passcode: str | None = _optional("Passcode explicitly shown for this room.")
+
+
+class EventZoomInfo(_Result):
+    """Meeting details and lookup status for one Indico event."""
+
+    id: int = Field(description="Indico event ID.")
+    title: str | None = _optional("Event title.")
+    url: str | None = _optional("Indico event URL.")
+    zoom_links: list[str] = Field(
+        description="Unscoped links from the event description and calendar."
+    )
+    passcodes: list[str] = Field(description="Explicitly labelled, unscoped passcodes.")
+    calendar_export_status: str = Field(
+        description="Whether the requested event was matched in the calendar."
+    )
+    public_videoconferences: list[ZoomMeeting] = Field(
+        description="Zoom rooms on the public page, with their associations."
+    )
+    public_page_status: str = Field(
+        description="Whether Zoom rooms were recognized on the public page."
+    )
+
+
 class Event(_Result):
     """An Indico event (meeting, lecture or conference)."""
 

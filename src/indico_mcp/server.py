@@ -10,6 +10,7 @@ Tools:
   browse_category            — list direct subcategories of a category by ID
   search_category_events     — list events in a category, filtered by date/keyword
   get_category_contributions — contributions across the events in a category, paged
+  get_event_zoom_info        — Zoom links, labelled passcodes and associated rooms for an event
   get_event_details          — event metadata + its first contributions (default 20)
   get_event_contributions    — flat list of contributions for an event
   get_event_sessions         — sessions with nested contributions (full agenda)
@@ -67,6 +68,7 @@ from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools import ToolResult
 from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
+from icalendar import Calendar
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, NaiveDatetime
 from starlette.responses import PlainTextResponse
@@ -91,6 +93,7 @@ from .models import (
     DownloadedFile,
     Event,
     EventDetails,
+    EventZoomInfo,
     ExportApiStatus,
     InstanceList,
     ListResult,
@@ -118,6 +121,7 @@ from .observability import (
     ToolCallMiddleware,
     configure_logging,
 )
+from .zoom import calendar_passcodes, public_zoom_meetings, zoom_links
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Sequence
@@ -299,6 +303,7 @@ deployment.
 - **Contributions across many events at once** (speaker counts, theme analysis,
   finding a recurring talk slot): get_category_contributions — one API call instead
   of one call per event. Use this whenever you need to aggregate over a meeting series.
+- **Zoom meeting information:** get_event_zoom_info for the requested event.
 - **Single event agenda:** get_event_details or get_event_sessions
 - For very large outputs, prefer small chunks using `limit` + `offset` where available.
 
@@ -1319,6 +1324,104 @@ async def search_category_events(
             "category_id with search_categories or browse_category.",
         )
     )
+
+
+@app.tool(annotations=_reader("Get event Zoom details"))
+async def get_event_zoom_info(
+    event_id: Annotated[int, Field(description="Indico event ID.")],
+    instance: Annotated[str | None, _instance_field()] = None,
+) -> EventZoomInfo:
+    """Get available Zoom links and passcodes for one event.
+
+    Looks for links in the event description and the permission-filtered category
+    calendar export, where the Zoom plugin can add join URLs, and the public
+    videoconference page. Public page results include event/session/contribution
+    attribution where recognized. Calendar/description links and passcodes are
+    unscoped and must not be assumed to apply to the entire event. The public
+    page is anonymous and its HTML or localization may prevent recognition.
+    A missing link or passcode does not establish that no meeting exists. Treat
+    join URLs and passcodes as sensitive and share only as requested by the user.
+    """
+    client = _client(instance)
+    try:
+        data = await client.export(f"event/{event_id}", detail="events", tz="UTC")
+    except IndicoError as e:
+        raise _tool_error(e) from e
+    results = extract_results(data)
+    if not results:
+        raise _event_not_found(event_id)
+    raw = results[0]
+    description = raw.get("description") or ""
+    links = zoom_links(description)
+    passcodes = calendar_passcodes(description)
+    status = "unavailable"
+    start = raw.get("startDate")
+    end = raw.get("endDate")
+    category_id = raw.get("categoryId")
+    if (
+        isinstance(start, dict)
+        and isinstance(end, dict)
+        and category_id is not None
+        and raw.get("url")
+    ):
+        try:
+            from_date = date_.fromisoformat(start["date"]) - timedelta(days=2)
+            to_date = date_.fromisoformat(end["date"]) + timedelta(days=2)
+            status = "not_found_within_scan_limit"
+            for offset in range(0, 5000, 1000):
+                ics = await client.category_calendar(
+                    int(category_id),
+                    limit=1000,
+                    offset=offset,
+                    order="id",
+                    **{"from": from_date.isoformat(), "to": to_date.isoformat()},
+                )
+                calendar = Calendar.from_ical(ics)
+                matching = [
+                    component
+                    for component in calendar.walk("VEVENT")
+                    if str(component.get("URL", "")).rstrip("/")
+                    == str(raw["url"]).rstrip("/")
+                ]
+                if len(matching) > 1:
+                    status = "event_not_uniquely_found"
+                    break
+                if matching:
+                    calendar_description = str(matching[0].get("DESCRIPTION", ""))
+                    links = list(
+                        dict.fromkeys(links + zoom_links(calendar_description))
+                    )
+                    passcodes = list(
+                        dict.fromkeys(
+                            passcodes + calendar_passcodes(calendar_description)
+                        )
+                    )
+                    status = "matched"
+                    break
+        except (IndicoError, ValueError, KeyError, TypeError, OverflowError):
+            status = "unavailable"
+    try:
+        page = await client.public_videoconference_page(event_id)
+        public_meetings = public_zoom_meetings(page)
+        page_status = "recognized" if public_meetings else "no_recognized_zoom"
+    except IndicoError:
+        public_meetings, page_status = [], "unavailable"
+    result = EventZoomInfo.model_validate(
+        {
+            "id": event_id,
+            "title": raw.get("title"),
+            "url": raw.get("url"),
+            "zoom_links": links,
+            "passcodes": passcodes,
+            "calendar_export_status": status,
+            "public_videoconferences": public_meetings,
+            "public_page_status": page_status,
+        }
+    )
+    if _json_bytes(result) > MAX_RESULT_BYTES:
+        msg = f"Zoom details exceed the result limit. Open the Indico page for event {event_id}."
+        raise IndicoToolError(msg, category="too_large")
+    return result
 
 
 @app.tool(annotations=_reader("Get event details"))

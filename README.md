@@ -22,6 +22,8 @@ browser:
 - **Read agendas**: event details, contributions with speakers and abstracts,
   session blocks, built-in minutes, and contributions across a whole meeting
   series in one call.
+- **Find Zoom details**: look up available links and labelled passcodes for one
+  event, with session or contribution associations when Indico shows them.
 - **Get files**: list an event's attachments and download or read them.
 - **Rooms**: find rooms, check which are free, list reservations, and book one
   (same-day bookings, with a token that may write).

@@ -444,6 +444,25 @@ events.
 }
 ```
 
+## `get_event_zoom_info`
+
+Looks up Zoom details for one event. Pass the required integer `event_id` and
+optionally the configured `instance`.
+
+**Access:** read-only
+
+**Modes:** `stdio`, `stdio --read-only`, `http`, `http --read-only`
+
+The tool reads the event description, up to five 1,000-event pages of the
+caller's category calendar, and the anonymous public videoconference page.
+Calendar details are included only for a matching event URL. The unscoped
+`zoom_links` and `passcodes` can refer to different rooms. Entries in
+`public_videoconferences` carry their displayed association when recognized.
+`calendar_export_status` and `public_page_status` report missing or unavailable
+sources. Share join details only as requested.
+
+---
+
 ## `get_event_details`
 
 Returns an event's metadata (title, description, dates, location, category,

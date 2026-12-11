@@ -53,6 +53,8 @@ repos:
         args: []
         additional_dependencies:
           - pytest
+          - beautifulsoup4>=4.13
+          - icalendar>=6.0
           - fastmcp==4.2.6
           - httpx
           - pydantic
