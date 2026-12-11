@@ -238,6 +238,34 @@ async def test_malformed_token_check_reply_is_503_not_500(indico_mcp_url, caplog
     ]
 
 
+async def test_the_503_body_is_generic_and_the_detail_only_logged(
+    indico_mcp_url, fake_indico, caplog
+):
+    # The detail names the internal /api/user/ URL (or a redirect target);
+    # an unauthenticated caller gets a generic description.
+    with caplog.at_level(logging.WARNING):
+        resp = await _post_initialize(indico_mcp_url, MAINTENANCE)
+    assert resp.status_code == 503
+    assert fake_indico.url not in resp.text
+    assert "/api/user/" not in resp.text
+    assert resp.json()["error_description"]
+    assert f"{fake_indico.url}/api/user/" in caplog.records[0].getMessage()
+
+
+async def test_a_non_ascii_bearer_is_401_without_asking_indico(
+    indico_mcp_url, fake_indico
+):
+    # Uvicorn decodes header bytes as latin-1; such a token cannot be sent on.
+    headers = {k.encode(): v.encode() for k, v in MCP_HEADERS.items()}
+    headers[b"Authorization"] = "Bearer t\u00f6ken".encode("latin-1")
+    async with httpx.AsyncClient() as http:
+        resp = await http.post(
+            f"{indico_mcp_url}/mcp", json=INITIALIZE, headers=headers
+        )
+    assert resp.status_code == 401
+    assert fake_indico.user_lookups == 0
+
+
 async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("get_event_details", {"event_id": 42})

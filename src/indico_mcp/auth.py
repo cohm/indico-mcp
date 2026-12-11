@@ -57,9 +57,15 @@ class _IndicoUnavailableMiddleware:
         try:
             await self.app(scope, receive, send)
         except IndicoUnavailableError as exc:
+            # The detail names the internal /api/user/ URL and any redirect
+            # target, so it goes to the log, not to the unauthenticated caller.
             log.warning("Token check failed, Indico unavailable: %s", exc)
             response = JSONResponse(
-                {"error": "temporarily_unavailable", "error_description": str(exc)},
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": "Indico could not be reached to check "
+                    "the token. This is likely transient: retry in a few seconds.",
+                },
                 status_code=503,
             )
             await response(scope, receive, send)
@@ -151,6 +157,11 @@ class IndicoTokenVerifier(TokenVerifier):
         if (entry := self._cache.get(key)) is not None:
             return entry.access
 
+        if not token.isascii():
+            # Uvicorn decodes header bytes as latin-1, but an Indico token is
+            # ASCII, and httpx could not encode this one for the check.
+            log.warning("Token refused: it contains non-ASCII characters")
+            return None
         if self._http is None:
             msg = "IndicoTokenVerifier is not open: enter it (the server lifespan does)"
             raise RuntimeError(msg)
