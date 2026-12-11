@@ -72,6 +72,7 @@ from starlette.responses import PlainTextResponse
 from .auth import IndicoTokenVerifier
 from .client import FileTooLargeError, IndicoClient, IndicoError
 from .config import Config, InstanceConfig
+from .limits import CallerConcurrencyLimit
 from .models import (
     Attachment,
     AttachmentContent,
@@ -372,6 +373,8 @@ app = FastMCP(
     "indico",
     instructions=_instructions(http=False, read_only=False),
     lifespan=lifespan,
+    # Every tool calls Indico, so bounding tool calls bounds load on it (AF guide B3).
+    middleware=[CallerConcurrencyLimit()],
 )
 
 
