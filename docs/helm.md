@@ -65,6 +65,24 @@ HTTP mode always hides the tools that write to the server's disk
 `readOnly` additionally hides `book_room`. See the chart's README
 (`charts/indico-mcp/README.md`) and `values.yaml` for every value.
 
+## Deploying from a release tag
+
+The chart is not published to a Helm repository; it lives in this repository at
+`charts/indico-mcp`. Deploy it from a release tag (`vX.Y.Z`), not from `main`.
+Each release moves the chart's `version`, its `appVersion` and
+`indicoMcp.version` together, so a tag pins a chart and the indico-mcp release
+it installs as a matching pair. A commit on `main` may carry template changes
+under the previous chart version, which tools that cache charts by version would
+skip.
+
+```bash
+git clone --depth 1 --branch vX.Y.Z https://github.com/cohm/indico-mcp
+helm install indico-mcp ./indico-mcp/charts/indico-mcp -n mcp --create-namespace
+```
+
+A GitOps tool does the same with a git source pinned to the tag and the chart
+path `./charts/indico-mcp`; bump the tag to upgrade.
+
 ## Exposing it directly
 
 To let MCP clients reach the server without a gateway, enable the Ingress. Each
