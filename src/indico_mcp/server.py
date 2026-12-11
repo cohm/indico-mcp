@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import itertools
 import json
 import math
 import os
@@ -1134,9 +1135,9 @@ async def get_category_contributions(
     Use it for: finding all talks by a speaker across a series of meetings, analysing themes across
     colloquia, counting talks matching a title pattern, or any aggregation over multiple events.
 
-    `limit` and `offset` count contributions, in event order. One call reads at
-    most 500 events; a page that needs more says so, and a narrower date range
-    reaches later events.
+    `limit` and `offset` count contributions, in event order (start time, then
+    event ID). One call reads at most 500 events; a page that needs more says
+    so, and a narrower date range reaches later events.
     """
     client = _client(instance)
     # Read events in batches until offset + limit + 1 contributions are in hand
@@ -1149,6 +1150,9 @@ async def get_category_contributions(
     exhausted = False
     # The export orders by start time only, so events starting together can
     # come back in a different order per request; skip any already read.
+    # Batches end on a change of start time (_without_trailing_tie) and ties
+    # are put in event ID order, so the scan reads each event once, in the same
+    # order on every call.
     seen_events: set[str] = set()
     # Whether any event came with a contributions list, even an empty one: an
     # export that withholds the detail leaves the key out altogether.
@@ -1169,15 +1173,18 @@ async def get_category_contributions(
         except IndicoError as e:
             raise _tool_error(e) from e
         events = extract_results(data)
+        full_batch = len(events) == _CATEGORY_EVENT_BATCH
+        if full_batch:
+            events = _without_trailing_tie(events)
         events_read += len(events)
-        for event in events:
+        for event in _ties_by_id(events):
             if str(event.get("id")) in seen_events:
                 continue
             seen_events.add(str(event.get("id")))
             event_ctx = normalize_event_header(event)
             detail_given = detail_given or "contributions" in event
             rows.extend((c, event_ctx) for c in event.get("contributions", []))
-        if len(events) < _CATEGORY_EVENT_BATCH:
+        if not full_batch:
             exhausted = True
             break
         if len(rows) >= wanted:
@@ -1232,6 +1239,30 @@ async def get_category_contributions(
             "from_date/to_date, or check category_id with search_categories.",
         )
     )
+
+
+def _without_trailing_tie(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the run of events at the end of a full batch that share its last start.
+
+    The export orders by start time alone, and the run may continue past the
+    batch, in another order on the next request; held back, it is read whole by
+    the next batch, which starts where the run does. A run that fills the batch
+    cannot be held back and is kept.
+    """
+    last_start = events[-1].get("startDate")
+    kept = len(events)
+    while kept and events[kept - 1].get("startDate") == last_start:
+        kept -= 1
+    return events[:kept] or events
+
+
+def _ties_by_id(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return events ordered by start, as given, with each run of ties by event ID."""
+    return [
+        event
+        for _, run in itertools.groupby(events, key=lambda e: e.get("startDate"))
+        for event in sorted(run, key=lambda e: int(e.get("id") or 0))
+    ]
 
 
 async def _category_has_events(
