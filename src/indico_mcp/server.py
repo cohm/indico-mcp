@@ -9,7 +9,7 @@ Tools:
   browse_category            — list direct subcategories of a category by ID
   search_category_events     — list events in a category, filtered by date/keyword
   get_category_contributions — contributions across the events in a category, paged
-  get_event_details          — full event metadata + contributions
+  get_event_details          — event metadata + its first contributions (default 20)
   get_event_contributions    — flat list of contributions for an event
   get_event_sessions         — sessions with nested contributions (full agenda)
   search_events_by_keyword   — full-text search via Indico search API
