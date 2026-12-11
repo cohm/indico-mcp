@@ -166,7 +166,7 @@ def _credential_hint(instance: InstanceConfig) -> str:
 
 
 @asynccontextmanager
-async def lifespan(server: FastMCP) -> AsyncIterator[None]:  # noqa: ARG001  # pylint: disable=unused-argument
+async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
     """Build one IndicoClient per configured instance for the server's lifetime."""
     global _config, _clients
     _config = Config()
@@ -348,7 +348,7 @@ app = FastMCP(
 
 
 @app.custom_route("/healthz", methods=["GET"])
-async def healthz(request: Request) -> PlainTextResponse:  # noqa: ARG001  # pylint: disable=unused-argument
+async def healthz(_request: Request) -> PlainTextResponse:
     """Answer liveness probes without authentication."""
     return PlainTextResponse("ok")
 
