@@ -31,7 +31,11 @@ def _date_str(d: dict[str, Any] | str | None) -> str | None:
     tz = d.get("tz", "")
     if not (date and time):
         return date or None
-    local = datetime.fromisoformat(f"{date}T{time}")
+    try:
+        local = datetime.fromisoformat(f"{date}T{time}")
+    except ValueError:
+        # Not ISO 8601 (a third-party Indico): pass it on rather than fail the tool.
+        return f"{date}T{time}"
     if tz:
         try:
             return local.replace(tzinfo=ZoneInfo(tz)).isoformat()
@@ -266,7 +270,9 @@ def _optional(description: str) -> Any:
 
 
 def _int_if_numeric(value: object) -> object:
-    return int(value) if isinstance(value, str) and value.isdigit() else value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return int(value)
+    return value
 
 
 # A contribution's ID within its event: a number ("1502" in the export), or a
