@@ -68,8 +68,9 @@ async def test_tool_declares_annotations(listed_tools, name):
     assert annotations is not None
     assert annotations.title
     assert annotations.read_only_hint is (name not in WRITE_TOOLS)
-    # Every tool reaches Indico, a system outside the server.
-    assert annotations.open_world_hint is True
+    # Every tool but list_instances, which reads only the server's own
+    # configuration, reaches Indico, a system outside the server.
+    assert annotations.open_world_hint is (name != "list_instances")
     if name in WRITE_TOOLS:
         assert annotations.destructive_hint is not None
         assert annotations.idempotent_hint is not None

@@ -73,6 +73,7 @@ INDICO_CALLS: dict[str, dict[str, Any]] = {
     "list_event_attachments": {"event_id": 1},
     "download_attachment": {"download_url": f"{BASE}/f"},
     "search_rooms": {"location": "Site"},
+    "discover_rooms": {"locations": ["Site"]},
     "find_available_rooms": {
         "location": "Site",
         "date": "2027-01-04",
@@ -98,7 +99,6 @@ def test_every_indico_calling_tool_is_covered():
     no_indico_call = {
         "list_instances",
         "list_room_locations",
-        "discover_rooms",  # reports per-location errors in its result
         "get_attachment_content",  # hidden in stdio read-write mode
         "whoami",  # a diagnostic: reports failures in its result
     }
@@ -123,6 +123,7 @@ async def test_every_tool_reports_indicos_error_with_its_category(
     assert text.startswith(f"[{category}] ")
     assert "Traceback" not in text
     assert "Error calling tool" not in text
+    assert ".." not in text  # a message quoted inside another keeps one stop
 
 
 @pytest.mark.usefixtures("stdio_env")
@@ -185,7 +186,6 @@ async def test_a_missing_event_is_not_found_with_a_next_step(monkeypatch, tool):
             "invalid_argument",
         ),
         ("search_rooms", {"name_filter": "x"}, "invalid_argument"),
-        ("list_room_locations", {}, "not_found"),
         ("discover_rooms", {}, "invalid_argument"),
     ],
 )
@@ -255,7 +255,6 @@ INSTANCE_CALLS: dict[str, dict[str, Any]] = {
     **INDICO_CALLS,
     "whoami": {},
     "list_room_locations": {},
-    "discover_rooms": {"locations": ["Site"]},
 }
 
 

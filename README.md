@@ -199,10 +199,10 @@ file is missing when a room operation is requested.
 1. Log in to your Indico instance
 2. Go to **My Profile → Personal Tokens** (or `/user/tokens/`)
 3. Click **Create token**
-4. Give it a name and enable the **Classic API (read)** scope — this grants read
-   access to the event export API
-5. If you also need write access (creating events, bookings), enable **Classic
-   API (read and write)** instead
+4. Give it a name and enable the **Classic API (read only)** scope
+   (`read:legacy_api`) — this grants read access to the event export API
+5. If you also need to book rooms, enable **Classic API (write only)**
+   (`write:legacy_api`) as well; booking needs both scopes
 6. Copy the generated token (starts with `indp_`)
 
 > **Note on scope naming:** The scope is labelled "Classic API" in the UI but

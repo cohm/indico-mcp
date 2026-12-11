@@ -51,11 +51,13 @@ _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
-# The token types on <indico-url>/user/tokens/ that grant each legacy scope.
-# The "Everything" types grant neither, so /export/ refuses them.
+# How <indico-url>/user/tokens/ labels each legacy scope. The "Everything"
+# scopes grant neither, so /export/ refuses them. A write (booking) also reads,
+# so it needs both.
 _SCOPE_TOKEN_TYPES = {
-    "read:legacy_api": "'Classic API (read only)' or 'Classic API (read and write)'",
-    "write:legacy_api": "'Classic API (read and write)'",
+    "read:legacy_api": "the 'Classic API (read only)' scope",
+    "write:legacy_api": "the 'Classic API (write only)' scope together with "
+    "'Classic API (read only)' (read:legacy_api)",
 }
 
 
@@ -244,7 +246,7 @@ class IndicoClient:
             if error == "insufficient_scope" and scope:
                 token_types = _SCOPE_TOKEN_TYPES.get(scope)
                 scope_hint = f" This request needs the '{scope}' scope" + (
-                    f", which only {token_types} tokens grant ('Everything' tokens do not)."
+                    f", which only a token with {token_types} has ('Everything' tokens do not)."
                     if token_types
                     else "."
                 )
@@ -320,7 +322,7 @@ class IndicoClient:
             if scope:
                 token_types = _SCOPE_TOKEN_TYPES.get(scope)
                 scope_note = f" The token may lack the '{scope}' scope" + (
-                    f" ({token_types} tokens)." if token_types else "."
+                    f" (a token needs {token_types})." if token_types else "."
                 )
             msg = f"Indico returned HTML instead of JSON for {context}.{scope_note}"
             raise IndicoError(msg, status, category="insufficient_scope")
