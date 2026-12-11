@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from indico_mcp.models import (
+    Contribution,
     Event,
     ListResult,
     _date_str,
@@ -270,3 +271,10 @@ def test_result_models_coerce_exported_string_ids():
 def test_result_models_refuse_unknown_fields():
     with pytest.raises(ValidationError):
         Event.model_validate({"id": 1, "creator": {}})
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("1502", 1502), (7, 7), ("s5t3", "s5t3")]
+)
+def test_contribution_ids_are_numbers_unless_legacy_strings(raw, expected):
+    assert Contribution.model_validate({"id": raw}).id == expected
