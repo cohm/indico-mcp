@@ -69,8 +69,13 @@ def json_log() -> Iterator[io.StringIO]:
     saved = (root.handlers[:], root.level)
     fastmcp_logger = logging.getLogger("fastmcp")
     saved_fastmcp = (fastmcp_logger.handlers[:], fastmcp_logger.propagate)
+    quiet_levels = {
+        name: logging.getLogger(name).level for name in observability.QUIET_LOGGERS
+    }
     buffer = io.StringIO()
     observability.configure_logging(buffer)
     yield buffer
     root.handlers[:], root.level = saved
+    for name, level in quiet_levels.items():
+        logging.getLogger(name).setLevel(level)
     fastmcp_logger.handlers[:], fastmcp_logger.propagate = saved_fastmcp

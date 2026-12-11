@@ -317,7 +317,9 @@ header is absent). Each request gets an `http.request` access line, except a
 successful `/healthz` probe, and each tool call a `tool.call` line with `tool`,
 `subject` (the caller's Indico user ID), `duration_ms`, `outcome` and, for a
 failure, `error_category`. No line carries a token, a tool's arguments or its
-result. Over stdio, stdout carries the MCP protocol, so nothing is logged there.
+result: the HTTP libraries, which log request URLs, are held at WARNING, and the
+MCP SDK and fastmcp, which log arguments at DEBUG, at INFO. Over stdio, stdout
+carries the MCP protocol, so nothing is logged there.
 
 HTTP mode serves exactly one Indico instance, because a token is only valid at
 the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,
