@@ -60,6 +60,13 @@ or run it without installing, with [uv](https://docs.astral.sh/uv/):
 uvx indico-mcp
 ```
 
+Before the first PyPI release, install from GitHub instead:
+
+```bash
+pip install git+https://github.com/cohm/indico-mcp
+uvx --from git+https://github.com/cohm/indico-mcp indico-mcp
+```
+
 To work on the code itself, see
 [Contributing](https://indico-mcp.readthedocs.io/en/latest/contributing/):
 development uses pixi only.
