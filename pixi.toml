@@ -65,6 +65,17 @@ docs-serve = { cmd = "zensical serve", depends-on = ["docs-build"], description 
 docs-clean = { cmd = "rm -rf site", description = "Clean documentation build artifacts", inputs = ["site"] }
 check-docstrings = { cmd = "pydocstyle src/indico_mcp/", description = "Check docstring style" }
 
+[feature.helm.dependencies]
+kubernetes-helm = "*"
+
+[feature.helm.tasks]
+helm-lint = { cmd = """
+helm lint charts/indico-mcp \
+&& helm lint charts/indico-mcp --set ingress.enabled=true --set ingress.host=indico-mcp.example.com
+""", description = "Lint the indico-mcp Helm chart, with and without the ingress" }
+helm-template = { cmd = "helm template indico-mcp charts/indico-mcp", description = "Render the chart with default values" }
+helm-test = { cmd = "bash tests/helm/test-chart.sh", description = "Render the chart and check the manifests (args, env, service, labels)" }
+
 [feature.dev.dependencies]
 prek = "*"
 identify = ">=1.4.20"  # ruff-check
@@ -89,6 +100,7 @@ build-check = { cmd = "twine check --strict ./dist/*", depends-on = ["build"], d
 default = { features = ["test", "py314"], solve-group = "py314" }
 docs = ["docs"]
 dev = ["dev"]
+helm = { features = ["helm"], no-default-feature = true }
 py311 = ["test", "py311"]
 py312 = ["test", "py312"]
 py313 = ["test", "py313"]

@@ -1669,6 +1669,18 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zensical-0.1.3-py311hf98a78c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
       - conda_source: indico-mcp[26bc313c] @ ./
+  helm:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      linux-64:
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/kubernetes-helm-4.3.2-hd3da7ce_0.conda
+      linux-aarch64:
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/kubernetes-helm-4.3.2-h559afe9_0.conda
+      osx-64:
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/kubernetes-helm-4.3.2-h34643d1_0.conda
+      osx-arm64:
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/kubernetes-helm-4.3.2-h4223ab3_0.conda
   py311:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -3962,6 +3974,14 @@ packages:
     - dbus >=1.16.2,<2.0a0
   size: 449564
   timestamp: 1788197922783
+- conda: https://conda.anaconda.org/conda-forge/linux-64/kubernetes-helm-4.3.2-hd3da7ce_0.conda
+  sha256: 9fcf43c06a569612507e8c3a9874c0743fdf6939f6466ec5889c8c03ddb72c64
+  md5: 5ebb644748e56a4ed134a9b82346367a
+  license: Apache-2.0
+  license_family: Apache
+  run_exports: {}
+  size: 16803061
+  timestamp: 1794644446986
 - conda: https://conda.anaconda.org/conda-forge/linux-64/ld_impl_linux-64-2.46.1-bootstrap_ha15bf96_3.conda
   sha256: c3111ef2fcc5372d3c9fc36116f571107f7cd5de94a0f443a803fc037a5aeea7
   md5: e82d33173910cc8da8da4e51d732ff3e
@@ -5415,6 +5435,14 @@ packages:
     - dbus >=1.16.2,<2.0a0
   size: 481940
   timestamp: 1793030678317
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/kubernetes-helm-4.3.2-h559afe9_0.conda
+  sha256: 0d314221f18f50e1cc39c165f6150e176f0df0e22ba36624ea5a24f2d9574b17
+  md5: 902142b2c38ab14dc3265683ea3ce359
+  license: Apache-2.0
+  license_family: Apache
+  run_exports: {}
+  size: 15001203
+  timestamp: 1794643743412
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/ld_impl_linux-aarch64-2.46.1-bootstrap_h5389653_3.conda
   sha256: f6d49648af4964081f5e17a9c4ae9c437e4a9c1ae5fac16f4d1d044fd2715c25
   md5: 6479e9a1f08366e58dd4c31ec31fba51
@@ -8773,6 +8801,16 @@ packages:
   run_exports: {}
   size: 1858326
   timestamp: 1796201601442
+- conda: https://conda.anaconda.org/conda-forge/osx-64/kubernetes-helm-4.3.2-h34643d1_0.conda
+  sha256: fd99feeb0a8a812dfe0e71bf714db7286c2a8dd2ebb520ba8d816159365ac0dd
+  md5: c553d0dbf3f113414bad6aa7ebe39cf7
+  constrains:
+  - __osx >=10.12
+  license: Apache-2.0
+  license_family: Apache
+  run_exports: {}
+  size: 17794509
+  timestamp: 1794643808730
 - conda: https://conda.anaconda.org/conda-forge/osx-64/libcxx-23.1.7-h88b51c2_0.conda
   sha256: 6c6399d61bc61263ef82a345d2672e3a03745d94d2d5dea3e3a1df2e3baae772
   md5: 861a5551a6e1a001dd18ab02030e7e71
@@ -9983,6 +10021,14 @@ packages:
   run_exports: {}
   size: 1807452
   timestamp: 1796201534510
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/kubernetes-helm-4.3.2-h4223ab3_0.conda
+  sha256: e9d856ca3ebf38512bb659755d7a54ee8efe58e9d586c4759a13a1b9e1586202
+  md5: 0d986a6841025515604758a2ede7eba5
+  license: Apache-2.0
+  license_family: Apache
+  run_exports: {}
+  size: 15948771
+  timestamp: 1794643767653
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda
   sha256: 16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964
   md5: 029d26f5a8cf8145023fd2cdb4336726
