@@ -1691,7 +1691,9 @@ async def list_category_info(
     before using search_category_events. Where the info endpoint is missing or
     the token lacks the read:everything scope, only an event count from the
     export API is returned; it counts at most 100 events, and
-    event_count_is_lower_bound says when the category has more.
+    event_count_is_lower_bound says when the category has more. Indico applies
+    that limit before it leaves out events the token cannot see, so the count
+    can be low when the category holds restricted events.
     """
     client = _client(instance)
     scope_refused = False
@@ -1719,7 +1721,9 @@ async def list_category_info(
             msg = f"Category {category_id} not found; use search_categories to find the ID."
             raise _tool_error(e, msg) from e
         # A token without the read:everything scope (e.g. a Classic API-only
-        # token) is refused here whatever the category, but the export answers it.
+        # token) is refused here whatever the category, with a 403
+        # insufficient_scope or, with a token, a login page the client reports
+        # the same way; the export answers it.
         scope_refused = e.category == "insufficient_scope"
         if e.status_code == 403 and not scope_refused:
             msg = (
@@ -1733,13 +1737,17 @@ async def list_category_info(
 
     # Fallback: count from a capped export read. The limit applies before
     # Indico drops hidden events, so a short count does not mean the category
-    # ends there; a one-event read past the cap tells whether it holds more.
-    # order=id keeps the two reads from overlapping.
+    # ends there; a second read of the same size past the cap tells whether it
+    # holds more visible events (one hidden event there would hide them from a
+    # single-event read). order=id keeps the two reads from overlapping.
     try:
         resource = f"categ/{category_id}"
         data = await client.export(resource, limit=_CATEGORY_COUNT_CAP, order="id")
         past_cap = await client.export(
-            resource, limit=1, offset=_CATEGORY_COUNT_CAP, order="id"
+            resource,
+            limit=_CATEGORY_COUNT_CAP,
+            offset=_CATEGORY_COUNT_CAP,
+            order="id",
         )
     except IndicoError as e:
         raise _tool_error(e) from e
@@ -1756,7 +1764,9 @@ async def list_category_info(
         f" Only the first {_CATEGORY_COUNT_CAP} events were read and the category "
         "has more, so event_count is a lower bound."
         if capped
-        else ""
+        else " Indico applies its read limit before it leaves out the events this "
+        "token cannot see, so with restricted events in the category the count "
+        "can be low even without event_count_is_lower_bound."
     )
     return CategoryInfo(
         id=category_id,

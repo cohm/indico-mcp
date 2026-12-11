@@ -286,9 +286,12 @@ as a refusal.
 Output: `id`, `title`, `parent_id` (absent for the root), `subcategories` (each
 `id` and `title`), and a `note` when part of this is unavailable. The export
 fallback gives only `event_count`, the events the token can see, including those
-in subcategories. It reads at most the first 100 events; when the category has
-more, `event_count` counts the visible ones among those and
-`event_count_is_lower_bound` is `true`.
+in subcategories, among the first 100 events by ID. A second read of 100 events
+past those checks for more: when it finds visible ones,
+`event_count_is_lower_bound` is `true`. Indico applies these read limits before
+it leaves out the events the token cannot see, so in a category with restricted
+events the count can be low even when the flag is unset; the flag being unset
+only means the second read found no visible events.
 
 ```json
 // list_category_info(category_id=18452)

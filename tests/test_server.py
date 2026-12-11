@@ -560,13 +560,22 @@ INSUFFICIENT_SCOPE_403 = {
 }
 
 
-def category_export(visible: int, past_cap: bool):
+def category_export(visible: int, past_cap: list[bool]):
     """Indico's category export: `visible` events among the first read, and
-    one more event past the cap when `past_cap`."""
+    past the cap one event per entry of `past_cap`, hidden where it is False.
+    Like Indico, the read past the cap applies its limit before dropping the
+    hidden ones."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         if request.url.params.get("offset"):
-            return export_result([raw_event(999, "E", 6725)] if past_cap else [])
+            rows = past_cap[: int(request.url.params["limit"])]
+            return export_result(
+                [
+                    raw_event(1000 + i, "E", 6725)
+                    for i, shown in enumerate(rows)
+                    if shown
+                ]
+            )
         return export_result([raw_event(i, "E", 6725) for i in range(visible)])
 
     return answer
@@ -579,7 +588,7 @@ async def test_list_category_info_falls_back_to_export_on_insufficient_scope():
         return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
     )
     export = respx.get(f"{BASE}/export/categ/6725.json").mock(
-        side_effect=category_export(3, past_cap=False)
+        side_effect=category_export(3, past_cap=[])
     )
 
     info = await server.list_category_info(6725)
@@ -595,7 +604,7 @@ async def test_list_category_info_falls_back_to_export_on_insufficient_scope():
     cap = str(server._CATEGORY_COUNT_CAP)
     assert [dict(c.request.url.params) for c in export.calls] == [
         {"limit": cap, "order": "id"},
-        {"limit": "1", "offset": cap, "order": "id"},
+        {"limit": cap, "offset": cap, "order": "id"},
     ]
 
 
@@ -606,13 +615,65 @@ async def test_list_category_info_fallback_count_past_the_cap_is_a_lower_bound()
     # can count fewer than the cap although the category holds more.
     respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
     respx.get(f"{BASE}/export/categ/6725.json").mock(
-        side_effect=category_export(89, past_cap=True)
+        side_effect=category_export(89, past_cap=[True])
     )
 
     info = await server.list_category_info(6725)
 
     assert (info.event_count, info.event_count_is_lower_bound) == (89, True)
     assert "lower bound" in (info.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_hidden_event_past_the_cap_hides_no_lower_bound():
+    # The first event past the cap is restricted; visible ones follow it.
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=[False, True, True])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert info.event_count_is_lower_bound is True
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_without_lower_bound_still_warns_of_undercount():
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=[False])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert info.event_count_is_lower_bound is None
+    assert "can be low" in (info.note or "")
+
+
+@respx.mock
+async def test_list_category_info_login_page_with_a_token_falls_back(monkeypatch):
+    # A token Indico does not accept on the display route gets its login page
+    # (HTTP 200, HTML); the client reports that as insufficient_scope, and the
+    # export, which the token can use, answers instead.
+    client = IndicoClient(InstanceConfig(name="default", base_url=BASE, token="indp_x"))
+    monkeypatch.setattr(server, "_client", lambda _instance: client)
+    respx.get(f"{BASE}/category/6733/info").mock(
+        return_value=httpx.Response(
+            200, text="<html>login</html>", headers={"content-type": "text/html"}
+        )
+    )
+    respx.get(f"{BASE}/export/categ/6733.json").mock(
+        side_effect=category_export(2, past_cap=[])
+    )
+    try:
+        info = await server.list_category_info(6733)
+    finally:
+        await client.aclose()
+
+    assert (info.id, info.event_count) == (6733, 2)
+    assert "read:everything" in (info.note or "")
 
 
 @respx.mock

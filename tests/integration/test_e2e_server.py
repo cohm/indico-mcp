@@ -136,14 +136,14 @@ class TestListCategoryInfoOnIndico:
         # What the export fallback relies on: limit=0 reads no events, and the
         # limit applies before hidden events are dropped, so Conferences (with
         # thousands of events, some protected) can count fewer than the cap and
-        # the one-event read past the cap finds more.
+        # the read past the cap finds more.
         resource = f"categ/{CONFERENCES_CATEGORY_ID}"
         cap = server._CATEGORY_COUNT_CAP
         assert (await indico.export(resource, limit=0))["count"] == 0
         first = await indico.export(resource, limit=cap, order="id")
-        past_cap = await indico.export(resource, limit=1, offset=cap, order="id")
+        past_cap = await indico.export(resource, limit=cap, offset=cap, order="id")
         assert 0 < first["count"] <= cap
-        assert past_cap["count"] == 1
+        assert 0 < past_cap["count"] <= cap
 
 
 ISO_WITH_OFFSET = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
