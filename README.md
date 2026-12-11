@@ -64,9 +64,10 @@ Every result is bounded. Listings take a `limit` (at most 200) and an `offset`,
 and a page is also cut short to keep its JSON under 50 KB, in which case the
 `note` names the offset to continue from. A session block too large on its own
 keeps only its first contributions, with `contributions_truncated` set and the
-rest one `get_event_contributions` call away. Each caller may run 4 tool calls
-at a time and the server 16; a call that waits more than 5 s for a slot is
-refused with an error saying to retry.
+rest one `get_event_contributions` call away. In HTTP mode each caller (Indico
+user) may run 4 tool calls at a time and each server process (replica) 16; over
+stdio only the 16 applies. A call that waits more than 5 s for a slot is refused
+with an error saying to retry.
 <!-- --8<-- [end:tools] -->
 
 <!-- --8<-- [start:installation] -->

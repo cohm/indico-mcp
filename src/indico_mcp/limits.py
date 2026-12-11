@@ -7,7 +7,8 @@ server's, for as long as it runs. A call that cannot get both within a few
 seconds is refused with a tool error that says to retry.
 
 The caller is the verified identity of the request: the Indico user ID in HTTP
-mode, and the single local user over stdio.
+mode. Over stdio there is one local user, whose own fan-out the per-caller
+bound would only throttle, so only the server-wide bound applies there.
 """
 
 from __future__ import annotations
@@ -31,15 +32,17 @@ TOTAL_CONCURRENCY = 16
 # How long an excess call waits for a free slot before it is refused.
 WAIT_SECONDS = 5.0
 
-_STDIO_CALLER = "local"
 
-
-def _verified_caller(_context: Any) -> str:
-    """Return the verified caller's identity: the Indico user ID over HTTP."""
+def _verified_caller(_context: Any) -> str | None:
+    """Return the verified caller's Indico user ID, or None over stdio."""
     access = get_access_token()
     if access is None:
-        return _STDIO_CALLER
-    return access.subject or access.client_id
+        return None
+    if not access.subject:
+        # Never pool unidentified callers into one shared bucket.
+        msg = "Could not identify the caller of this request; reconnect and retry."
+        raise ToolError(msg)
+    return access.subject
 
 
 class CallerConcurrencyLimit(Middleware):
@@ -50,9 +53,12 @@ class CallerConcurrencyLimit(Middleware):
         per_caller: int = PER_CALLER_CONCURRENCY,
         total: int = TOTAL_CONCURRENCY,
         wait_seconds: float = WAIT_SECONDS,
-        key: Callable[[Any], str] = _verified_caller,
+        key: Callable[[Any], str | None] = _verified_caller,
     ) -> None:
-        """Allow `per_caller` calls per caller and `total` in all, waiting up to `wait_seconds`."""
+        """Allow `per_caller` calls per caller and `total` in all, waiting up to `wait_seconds`.
+
+        `key` names the caller of a request; None means no per-caller bound.
+        """
         if per_caller < 1 or total < 1:
             msg = "concurrency bounds must be positive"
             raise ValueError(msg)
@@ -110,6 +116,8 @@ class CallerConcurrencyLimit(Middleware):
         """Run the call holding a slot for its caller and one of the server's."""
         self._bind_to_running_loop()
         caller = self._key(context)
+        if caller is None:
+            return await self._run(context, call_next)
         semaphore = self._join(caller)
         try:
             await self._acquire(
@@ -118,16 +126,25 @@ class CallerConcurrencyLimit(Middleware):
                 "This is transient: retry when an earlier call has finished.",
             )
             try:
-                await self._acquire(
-                    self._total,
-                    f"The server is at its limit of {self._total_limit} concurrent "
-                    "Indico calls. This is transient: retry shortly.",
-                )
-                try:
-                    return await call_next(context)
-                finally:
-                    self._total.release()
+                return await self._run(context, call_next)
             finally:
                 semaphore.release()
         finally:
             self._leave(caller)
+
+    async def _run(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: Callable[
+            [MiddlewareContext[mt.CallToolRequestParams]], Awaitable[ToolResult]
+        ],
+    ) -> ToolResult:
+        await self._acquire(
+            self._total,
+            f"The server is at its limit of {self._total_limit} concurrent "
+            "Indico calls. This is transient: retry shortly.",
+        )
+        try:
+            return await call_next(context)
+        finally:
+            self._total.release()
