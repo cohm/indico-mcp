@@ -90,9 +90,11 @@ Output fields:
 - `token_source`: `bearer` (the caller's token, HTTP mode), `environment`
   (`INDICO_TOKEN` or `INDICO_<NAME>_TOKEN`, stdio) or `none`.
 - `user_id`, `name`, `email`: the token's owner, when there is one.
-- `export_api`: `ok`, `token_rejected`, `insufficient_scope` (the token lacks
-  `read:legacy_api`) or `unavailable` (Indico did not answer).
-- `next_step`: present when something above needs fixing.
+- `export_api`: `ok`; `insufficient_scope` (the token lacks `read:legacy_api`);
+  `token_rejected`; `forbidden`; `unavailable` (Indico is down or rate-limiting,
+  so a retry may help); or `error` (a lasting failure).
+- `next_step`: present when something above needs fixing; for `forbidden`,
+  `unavailable` and `error` it quotes Indico's error.
 
 In stdio mode `whoami` makes two Indico requests (`/api/user/` and a one-row
 export); over HTTP the identity comes from the token check that already ran, so
@@ -112,7 +114,7 @@ it makes one.
 ## `list_instances`
 
 Lists the configured instance names and which one is the default. Indico is not
-contacted.
+contacted, so unlike every other tool it is not marked open-world.
 
 **Access:** read-only
 
@@ -225,8 +227,9 @@ events in the range may be missing. Items are events: `id`, `title`, `type`,
 Lists the subcategories of a category with how many sampled events each has. It
 reads the 200 most recent events in the category and collects the distinct
 categories they belong to, so it works on instances where the REST API is off.
-Subcategories with no event in the sample do not appear, and for a leaf category
-the only entry is the category itself.
+Subcategories with no event in the sample do not appear. For a leaf category the
+list is empty and the `note` points at `search_category_events`, which lists the
+category's own events.
 
 **Access:** read-only
 
@@ -238,6 +241,16 @@ the only entry is the category itself.
 | `instance`    | string  | default |               |
 
 Items: `id`, `title`, `sampled_event_count`. No paging.
+
+```json
+// browse_category(category_id=18452), a leaf
+{
+  "items": [],
+  "offset": 0,
+  "truncated": false,
+  "note": "Counted from a sample of 26 events; subcategories without events in the sample are not listed. list_category_info lists every direct subcategory. None of the sampled events is in a subcategory of 18452: search_category_events lists the category's own events."
+}
+```
 
 ```json
 // browse_category(category_id=0)
@@ -347,8 +360,12 @@ speaker, recurring titles, themes across a seminar series.
 | `instance`            | string              | default  |             |                                      |
 
 One call reads at most 500 events (10 batches of 50); a page that needs more
-says so in its `note`, and a narrower date range reaches later events. Items are
-contributions (see `get_event_contributions`) plus the three `event_*` fields.
+says so in its `note`, and a narrower date range reaches later events. When the
+events in range have no contributions at all, the result is an empty page whose
+`note` says so and suggests `get_event_details`; it fails with
+`[insufficient_scope]` only when Indico withheld the contributions detail. Items
+are contributions (see `get_event_contributions`) plus the three `event_*`
+fields.
 
 ```json
 // get_category_contributions(category_id=18452, from_date="2026-01-01", to_date="2026-06-30", limit=2)
@@ -687,8 +704,7 @@ endpoints, so protected files need a token with `read:everything`.
   "content_type": "application/pdf",
   "size_bytes": 1316194,
   "url": "https://indico.cern.ch/event/1625514/contributions/7182145/attachments/3317691/5939049/rruiz_COMETA_GaugePol.pdf",
-  "content_included": true,
-  "next_step": null
+  "content_included": true
 }
 // plus a content block: {"type": "resource", "resource": {"uri": "file:///rruiz_COMETA_GaugePol.pdf", "mimeType": "application/pdf", "blob": "JVBERi0xLjcK..."}}
 ```
@@ -722,13 +738,20 @@ booking take as `location`.
 The locations come from the local rooms catalogue built by `discover_rooms` when
 one exists (stdio only; `--read-only` still reads an existing one), with
 `cache_updated` and `cache_age_days`; otherwise from `INDICO_ROOM_LOCATIONS` (or
-`INDICO_<NAME>_ROOM_LOCATIONS`). When neither has any, HTTP mode and
-`--read-only` return an empty list with a `next_step`, and plain stdio fails
-with `[not_found]` suggesting `discover_rooms`.
+`INDICO_<NAME>_ROOM_LOCATIONS`). A catalogue with no locations is ignored, so it
+never hides the configured ones. When neither has any, the result is an empty
+list with a `next_step`: run `discover_rooms` (plain stdio), or pass the site
+name as `location` (HTTP mode and `--read-only`).
 
 ```json
 // list_room_locations() with INDICO_ROOM_LOCATIONS="CERN"
 { "locations": ["CERN"] }
+
+// list_room_locations() over stdio with nothing configured
+{
+  "locations": [],
+  "next_step": "No rooms catalogue and no INDICO_*_ROOM_LOCATIONS configured. Run discover_rooms with the site names shown in Indico's room booking pages (ask the user if unknown), or set room locations in the env config."
+}
 ```
 
 ## `discover_rooms`
@@ -752,18 +775,12 @@ since one catalogue on a shared server would be shared by every caller.
 Reading reservations needs a token with `read:legacy_api`; at most 5000
 reservations are scanned per location. Output: `cache_path`, `room_count`,
 `locations` (each `location` and `room_count`) and `errors` for locations that
-failed. The catalogue is written even when every location failed.
+failed. When no location could be scanned, nothing is saved and the call fails
+with the first location's error.
 
-```json
+```text
 // discover_rooms(locations=["CERN"]) with no token
-{
-  "cache_path": "/Users/me/.indico_mcp/default_rooms.json",
-  "room_count": 0,
-  "locations": [],
-  "errors": [
-    "CERN: Indico denied access to export resource 'reservation/CERN' (HTTP 403). No token i..."
-  ]
-}
+[auth_required] No location could be scanned; nothing was saved. CERN: Indico denied access to export resource 'reservation/CERN' (HTTP 403). No token is configured for this instance, ...
 ```
 
 ## `search_rooms`
@@ -874,13 +891,14 @@ Creates a room booking. It is the only tool that changes anything in Indico, and
 | `dry_run`    | boolean                        | false           | Validate and return the request without booking |
 | `instance`   | string                         | default         |                                                 |
 
-The token needs the `write:legacy_api` scope ("Classic API (write only)" on
-current Indico; see [Tokens](configuration.md#tokens)). A booking must start and
-end on the same day; multi-day and recurring bookings are made in the web
-interface. A failed booking is never retried, because a repeat could create a
-second reservation. Over HTTP `booked_for` is not offered: the caller's own
-token is always the one booking. Confirm the details with the user, ideally
-after a `dry_run=true` call, before booking for real.
+The token needs "Classic API (write only)" (`write:legacy_api`) in addition to
+"Classic API (read only)" (`read:legacy_api`); see
+[Tokens](configuration.md#tokens). A booking must start and end on the same day;
+multi-day and recurring bookings are made in the web interface. A failed booking
+is never retried, because a repeat could create a second reservation. Over HTTP
+`booked_for` is not offered: the caller's own token is always the one booking.
+Confirm the details with the user, ideally after a `dry_run=true` call, before
+booking for real.
 
 Output: `dry_run`, `booking` (`room_id`, `start`, `end`, `reason`,
 `booked_for`), and for a real booking `reservation_id` and `indico_response`.

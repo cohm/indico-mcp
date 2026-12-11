@@ -147,11 +147,11 @@ fault).
 {"timestamp": "2026-12-11T02:01:08.302+00:00", "level": "info", "logger": "indico_mcp", "event": "tool.call", "tool": "find_events_by_title", "subject": "<Indico user ID>", "outcome": "success", "duration_ms": 890.5}
 ```
 
-No line carries a token, and the server's own lines carry no tool arguments or
-results. The `httpx` library does log each outgoing Indico request at `info`,
-with its full URL, and those URLs contain IDs and search terms (for example
-`/export/event/search/<title>.json`). Treat the log as containing what users
-searched for.
+No line carries a token, a tool's arguments or its result. The libraries that
+would log them are held back whatever the root level: `httpx`, `httpcore` and
+`httpx2` log every request URL, query string included, at `info`, so they are
+kept at `warning`; the MCP SDK (`mcp`) and `fastmcp` dump tool arguments at
+`debug`, so they are kept at `info`.
 
 Over stdio nothing is logged to stdout, because stdout carries the MCP protocol.
 

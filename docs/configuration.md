@@ -86,14 +86,15 @@ with `indp_`. The scopes Indico offers, by the labels on that page:
 | Label on `/user/tokens/`     | Scope              | What indico-mcp needs it for                                                 |
 | ---------------------------- | ------------------ | ---------------------------------------------------------------------------- |
 | Classic API (read only)      | `read:legacy_api`  | Every read tool. Required                                                    |
-| Classic API (write only)     | `write:legacy_api` | `book_room` only. Some Indico versions label it "read and write"             |
+| Classic API (write only)     | `write:legacy_api` | `book_room`, together with `read:legacy_api`                                 |
 | User information (read only) | `read:user`        | Lets `whoami` name the token's owner                                         |
 | Everything (only GET)        | `read:everything`  | Protected content on Indico's web endpoints (below); also covers `read:user` |
 | Everything (all methods)     | `full:everything`  | Not needed                                                                   |
 
 For reading, tick **Classic API (read only)**, and add **Everything (only GET)**
 if you need protected categories, keyword search or protected attachments. Add
-**Classic API (write only)** only if you want to book rooms; a read-only token
+**Classic API (write only)** only if you want to book rooms; booking needs it in
+addition to **Classic API (read only)**, not instead of it. A read-only token
 that leaks cannot create bookings.
 
 Almost every read goes through Indico's HTTP export API (`/export/…`), and

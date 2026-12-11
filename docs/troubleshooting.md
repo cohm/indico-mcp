@@ -30,7 +30,10 @@ came from, and whether the export API accepts it. A token created with only the
 - `name` and `email` missing with a token in use: the token may not read
   `/api/user/` (it lacks `read:user` and `read:everything`). That alone is
   harmless over stdio.
-- `export_api` other than `ok`: follow `next_step`.
+- `export_api` other than `ok`: follow `next_step`. `insufficient_scope` and
+  `token_rejected` are token problems; `forbidden` means the token's owner may
+  not read the export; `unavailable` (Indico down or rate-limiting) may pass on
+  a retry; `error` is a lasting failure, and `next_step` quotes Indico's error.
 
 ## Error categories
 
@@ -45,18 +48,18 @@ The categories are stable, so clients, gateway audits and log queries can count
 failures by category without parsing the prose. The same category appears as
 `error_category` on the server's `tool.call` log line in HTTP mode.
 
-| Category               | Meaning                                                             | What to do                                                                                           |
-| ---------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `not_found`            | The ID, name or endpoint does not exist on this instance            | Check the ID (`search_categories`, `find_events_by_title`); for an `/api/` endpoint, see below       |
-| `invalid_argument`     | The arguments passed the schema but cannot be served as given       | Read the message and change the arguments; do not repeat unchanged                                   |
-| `auth_required`        | The content needs a token and none was sent                         | Configure a token (stdio) or send one (HTTP)                                                         |
-| `token_rejected`       | Indico refused the token: invalid, expired or revoked               | Create a new token, or re-link the account at your gateway                                           |
-| `insufficient_scope`   | The token is valid but lacks the scope the request needs            | Add the scope named in the message, usually `read:legacy_api`; see [Tokens](configuration.md#tokens) |
-| `forbidden`            | Indico refused the token's owner access to this content             | Ask the content's owner for access, or check the token's scopes; repeating will not help             |
-| `upstream_unavailable` | Indico could not be reached or failed (network error, 5xx)          | Retry after a few seconds                                                                            |
-| `rate_limited`         | Indico answered 429, or this server's concurrency limit was reached | Retry after a pause (the message gives Indico's `Retry-After` when there is one)                     |
-| `too_large`            | A record or file is over a size limit                               | Use paging, or open the file's URL in a browser                                                      |
-| `upstream_error`       | Indico answered in a way none of the above describes                | Read the message; report it if it persists                                                           |
+| Category               | Meaning                                                                                                             | What to do                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `not_found`            | The ID, name or endpoint does not exist on this instance                                                            | Check the ID (`search_categories`, `find_events_by_title`); for an `/api/` endpoint, see below            |
+| `invalid_argument`     | The arguments passed the schema but cannot be served as given, including an `instance` that is not configured       | Read the message and change the arguments (`list_instances` names the instances); do not repeat unchanged |
+| `auth_required`        | The content needs a token and none was sent                                                                         | Configure a token (stdio) or send one (HTTP)                                                              |
+| `token_rejected`       | Indico refused the token: invalid, expired or revoked                                                               | Create a new token, or re-link the account at your gateway                                                |
+| `insufficient_scope`   | The token is valid but lacks the scope the request needs                                                            | Add the scope named in the message, usually `read:legacy_api`; see [Tokens](configuration.md#tokens)      |
+| `forbidden`            | Indico refused the token's owner access to this content                                                             | Ask the content's owner for access, or check the token's scopes; repeating will not help                  |
+| `upstream_unavailable` | Indico could not be reached, or a gateway in front of it answered 502, 503 or 504                                   | Retry after a few seconds (reads were already retried once)                                               |
+| `rate_limited`         | Indico answered 429, or this server's concurrency limit was reached                                                 | Retry after a pause (the message gives Indico's `Retry-After` when there is one)                          |
+| `too_large`            | A record or file is over a size limit                                                                               | Use paging, or open the file's URL in a browser                                                           |
+| `upstream_error`       | Indico failed in a way a retry will not fix: its own HTTP 500 (or another 5xx), or a success whose body is not JSON | Read the message; report it if it persists. Not retried                                                   |
 
 `upstream_unavailable` and `rate_limited` are transient. For the four
 token-related categories, run `whoami` before anything else.
@@ -117,10 +120,10 @@ API cannot list them. Room discovery reads reservation history, which needs a
 token with `read:legacy_api` that may see the site's bookings; without one the
 room tools fail with `[auth_required]`. See [Rooms](configuration.md#rooms).
 
-If `discover_rooms` ran while every location failed, it still writes an empty
-catalogue, and `list_room_locations` then returns an empty list. Delete
-`~/.indico_mcp/<instance>_rooms.json` (or the file under
-`INDICO_ROOMS_CACHE_DIR`) and run it again with a working token.
+When `discover_rooms` cannot scan any location it saves nothing and fails with
+the first location's error, so a failed run never leaves a catalogue that hides
+`INDICO_ROOM_LOCATIONS`. With nothing configured and no catalogue,
+`list_room_locations` returns an empty list whose `next_step` says what to do.
 
 ### HTTP mode refuses to start
 
