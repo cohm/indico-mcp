@@ -262,11 +262,14 @@ async def test_both_waits_share_one_deadline():
     alice_second = asyncio.create_task(limit.on_call_tool(_context("alice"), hold))
     await asyncio.sleep(0.1)
     carol = asyncio.create_task(limit.on_call_tool(_context("carol"), hold))
+    # wait_for: a regression that let alice's call through would otherwise
+    # hang in hold() instead of failing.
     with pytest.raises(ToolError, match=r"^\[rate_limited\] "):
-        await alice_second
+        await asyncio.wait_for(alice_second, 2)
     elapsed = loop.time() - started
 
-    assert elapsed < wait + 0.1
+    # Two separate waits would take about 2 * wait (0.5 s here).
+    assert elapsed < 2 * wait - 0.05
     for task in (alice_first, bob, carol):
         task.cancel()
     await asyncio.gather(alice_first, bob, carol, return_exceptions=True)
