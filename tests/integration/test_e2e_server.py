@@ -1,0 +1,103 @@
+"""
+End-to-end tests against a real Indico instance, through the MCP server.
+
+Marked slow, so they only run with --runslow (`pixi run test-slow`).
+INDICO_E2E_URL selects the instance (default https://indico.cern.ch) and
+INDICO_E2E_TOKEN, if set, is used. The expected data (ICHEP 2024, the Conferences
+category) is public on indico.cern.ch, so no token is needed there.
+"""
+
+import os
+
+import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+
+from indico_mcp import server
+
+# Read at import time: the autouse clean_indico_env fixture removes INDICO_*
+# variables before each test runs.
+E2E_URL = os.environ.get("INDICO_E2E_URL", "https://indico.cern.ch")
+E2E_TOKEN = os.environ.get("INDICO_E2E_TOKEN")
+
+pytestmark = pytest.mark.slow
+
+ICHEP_2024_ID = "1291157"
+CONFERENCES_CATEGORY_ID = 6725
+
+
+@pytest.fixture
+async def mcp(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", E2E_URL)
+    if E2E_TOKEN:
+        monkeypatch.setenv("INDICO_TOKEN", E2E_TOKEN)
+    async with Client(server.app) as client:
+        yield client
+
+
+class TestFindEventsByTitleOnIndico:
+    async def test_reveals_category_of_ichep_2024(self, mcp):
+        result = await mcp.call_tool(
+            "find_events_by_title", {"title": "ICHEP 2024", "limit": 5}
+        )
+        events = {e["id"]: e for e in result.structured_content["items"]}
+        assert events[ICHEP_2024_ID]["category_id"] == CONFERENCES_CATEGORY_ID
+
+    async def test_date_filter(self, mcp):
+        result = await mcp.call_tool(
+            "find_events_by_title",
+            {
+                "title": "ICHEP",
+                "from_date": "2024-01-01",
+                "to_date": "2024-12-31",
+                "limit": 10,
+            },
+        )
+        events = result.structured_content["items"]
+        assert ICHEP_2024_ID in {e["id"] for e in events}
+        assert all(e["start"].startswith("2024-") for e in events)
+
+    async def test_full_date_window_is_announced(self, mcp):
+        # "meeting" matches far more than 100 titles, so a 2010 range cannot be covered.
+        result = await mcp.call_tool(
+            "find_events_by_title",
+            {
+                "title": "meeting",
+                "from_date": "2010-01-01",
+                "to_date": "2010-12-31",
+            },
+        )
+        assert result.structured_content["truncated"] is True
+        assert "100 most recent" in result.structured_content["note"]
+
+
+class TestSearchEventsByKeywordOnIndico:
+    async def test_returns_events_with_categories(self, mcp):
+        result = await mcp.call_tool(
+            "search_events_by_keyword", {"keyword": "ICHEP 2024", "limit": 3}
+        )
+        events = result.structured_content["items"]
+        assert 1 <= len(events) <= 3
+        assert all("category_id" in e for e in events)
+
+
+class TestListCategoryInfoOnIndico:
+    async def test_conferences_category(self, mcp):
+        result = await mcp.call_tool(
+            "list_category_info", {"category_id": CONFERENCES_CATEGORY_ID}
+        )
+        info = result.structured_content
+        assert info["id"] == CONFERENCES_CATEGORY_ID
+        assert info["title"] == "Conferences"
+        assert info["parent_id"] == 6741
+
+    async def test_root_has_subcategories(self, mcp):
+        result = await mcp.call_tool("list_category_info", {"category_id": 0})
+        info = result.structured_content
+        assert info["id"] == 0
+        assert "parent_id" not in info
+        assert info["subcategories"]
+
+    async def test_missing_category_is_an_error(self, mcp):
+        with pytest.raises(ToolError, match="Category 99999999 not found"):
+            await mcp.call_tool("list_category_info", {"category_id": 99999999})

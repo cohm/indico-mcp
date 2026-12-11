@@ -1,0 +1,101 @@
+[workspace]
+authors = ["Christian Ohm <christian.ohm@cern.ch>"]
+name = "indico-mcp"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64"]
+preview = ["pixi-build"]
+exclude-newer = "7d"
+
+[dependencies]
+indico-mcp = { path = "./" }
+
+[package]
+name = "indico-mcp"
+version = "latest"
+
+[package.build]
+backend = { name = "pixi-build-python", version = "*" }
+config = { noarch = true }
+
+[package.host-dependencies]
+uv = "*"
+hatchling = ">=1.26"
+hatch-vcs = ">=0.4"
+
+[package.run-dependencies]
+fastmcp = ">=4.0.4,<5"
+httpx = ">=0.27"
+python-dotenv = ">=1.0"
+pydantic = ">=2.0"
+
+[feature.py311.dependencies]
+python = "<3.12,>=3.11"
+
+[feature.py312.dependencies]
+python = "<3.13,>=3.12"
+
+[feature.py313.dependencies]
+python = "<3.14,>=3.13"
+
+[feature.py314.dependencies]
+python = "<3.15,>=3.14"
+
+[feature.test.dependencies]
+pytest = ">=9"
+pytest-cov = ">=7"
+pytest-asyncio = ">=0.24"
+respx = ">=0.21"
+
+[feature.test.tasks]
+test = { cmd = "pytest -m 'not slow'", description = "Run quick tests (skip slow)" }
+test-cov = { cmd = "pytest -m 'not slow' --cov=indico_mcp --cov-report=term --cov-report=html", description = "Run quick tests with coverage" }
+test-docstrings = { cmd = "pytest --doctest-modules src/indico_mcp", description = "Run doctests in source modules" }
+test-slow = { cmd = "pytest --runslow", description = "Run tests including slow tests (live Indico)" }
+test-all = { cmd = "pytest --cov=indico_mcp", description = "Run all tests with coverage" }
+
+[feature.docs.dependencies]
+zensical = "*"
+lychee = "*"
+pydocstyle = "*"
+
+[feature.docs.tasks]
+docs-build = { cmd = "zensical build", description = "Build documentation (static)", inputs = ["src/", "docs/", "zensical.toml", "README.md", "CONTRIBUTING.md"], outputs = ["site"] }
+docs-linkcheck = { cmd = "lychee docs/", description = "Check documentation for broken links" }
+docs-serve = { cmd = "zensical serve", depends-on = ["docs-build"], description = "Build and serve documentation" }
+docs-clean = { cmd = "rm -rf site", description = "Clean documentation build artifacts", inputs = ["site"] }
+check-docstrings = { cmd = "pydocstyle src/indico_mcp/", description = "Check docstring style" }
+
+[feature.dev.dependencies]
+prek = "*"
+identify = ">=1.4.20"  # ruff-check
+pylint = ">=3.2"
+tbump = ">=6.7.0"
+mypy = "*"
+ruff = "*"
+python-build = "*"
+twine = "*"
+
+[feature.dev.tasks]
+pre-commit = { cmd = "prek run --all-files", description = "Run pre-commit hooks on all files" }
+pylint = { cmd = "pylint indico_mcp", description = "Run PyLint on indico-mcp package" }
+pre-commit-install = { cmd = "prek install", description = "Install pre-commit git hooks" }
+pre-commit-update = { cmd = "prek update", description = "Update pre-commit hook versions" }
+build-clean = { cmd = "rm -rf build dist", description = "Clean build artifacts" }
+build = { cmd = "python -m build", depends-on = ["build-clean"], description = "Build SDist and wheel distributions", outputs = ["dist"] }
+build-check = { cmd = "twine check --strict ./dist/*", depends-on = ["build"], description = "Run twine to check" }
+
+[environments]
+# The default environment is py314's, so `pixi run test` needs no `-e`.
+default = { features = ["test", "py314"], solve-group = "py314" }
+docs = ["docs"]
+dev = ["dev"]
+py311 = ["test", "py311"]
+py312 = ["test", "py312"]
+py313 = ["test", "py313"]
+py314 = { features = ["test", "py314"], solve-group = "py314" }
+
+[tasks]
+# Composite tasks that span multiple features
+lint = { depends-on = ["pre-commit", "pylint"], description = "Run all linting (pre-commit + pylint)" }
+check = { depends-on = ["lint", "test"], description = "Quick check: lint + basic tests" }
+check-all = { depends-on = ["lint", "test-all"], description = "Comprehensive check: lint + all tests" }

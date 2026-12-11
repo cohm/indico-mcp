@@ -1,35 +1,47 @@
 # indico-mcp
 
-An MCP (Model Context Protocol) server for the [Indico](https://getindico.io/) meeting agenda system, letting AI agents search event categories, browse agendas, and extract contribution and session details.
+<!-- --8<-- [start:intro] -->
 
-Works with any Indico instance — configure multiple instances simultaneously and switch between them per tool call.
+An MCP (Model Context Protocol) server for the [Indico](https://getindico.io/)
+meeting agenda system, letting AI agents search event categories, browse
+agendas, and extract contribution and session details.
+
+Works with any Indico instance — configure multiple instances simultaneously and
+switch between them per tool call.
+<!-- --8<-- [end:intro] -->
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `list_instances` | List configured instance names and the current default instance |
-| `search_categories` | Find categories by name; returns ID, breadcrumb path, and event count |
-| `find_events_by_title` | Search event titles across the whole instance; each result includes `category_id` — useful for discovering which category a meeting series belongs to |
-| `browse_category` | List direct subcategories of a category by ID; works without the REST API |
-| `search_category_events` | List events in a category, filtered by date range and keyword |
-| `get_category_contributions` | All contributions from every event in a category within a date range, in a single API call |
-| `get_event_details` | Full event metadata including all contributions |
-| `get_event_contributions` | Paginated contributions (`items` + `pagination`): speakers, abstract, duration, track, session |
-| `get_event_sessions` | Session structure with nested contributions (full agenda view) |
-| `search_events_by_keyword` | Full-text search across events |
-| `list_category_info` | Category name, description, and direct subcategories with names |
-| `list_event_attachments` | Paginated attachments (`items` + `pagination`) for an event or contribution |
-| `download_attachment` | Download an attachment file to disk given its download URL |
-| `get_attachment_content` | Return an attachment inline (up to 2 MB) with its metadata; offered instead of `download_attachment` in HTTP mode and with `--read-only` |
-| `list_room_locations` | List known room booking sites for this instance |
-| `discover_rooms` | Scan reservation history to build a local room catalogue |
-| `search_rooms` | Find rooms by name and get their numeric IDs (needed for booking) |
-| `find_available_rooms` | List rooms not already booked in a given time window |
-| `get_room_reservations` | List all confirmed reservations in a location within a time window |
-| `book_room` | Create a room booking (requires Classic API write scope; same-day only) |
+<!-- --8<-- [start:tools] -->
 
-All tools accept an optional `instance` parameter to select which Indico server to query.
+| Tool                         | Description                                                                                                                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_instances`             | List configured instance names and the current default instance                                                                                       |
+| `search_categories`          | Find categories by name; returns ID, breadcrumb path, and event count                                                                                 |
+| `find_events_by_title`       | Search event titles across the whole instance; each result includes `category_id` — useful for discovering which category a meeting series belongs to |
+| `browse_category`            | List direct subcategories of a category by ID; works without the REST API                                                                             |
+| `search_category_events`     | List events in a category, filtered by date range and keyword                                                                                         |
+| `get_category_contributions` | All contributions from every event in a category within a date range, in a single API call                                                            |
+| `get_event_details`          | Full event metadata including all contributions                                                                                                       |
+| `get_event_contributions`    | Paginated contributions (`items` + `pagination`): speakers, abstract, duration, track, session                                                        |
+| `get_event_sessions`         | Session structure with nested contributions (full agenda view)                                                                                        |
+| `search_events_by_keyword`   | Full-text search across events                                                                                                                        |
+| `list_category_info`         | Category name, parent ID, and direct subcategories with names                                                                                         |
+| `list_event_attachments`     | Paginated attachments (`items` + `pagination`) for an event or contribution                                                                           |
+| `download_attachment`        | Download an attachment file to disk given its download URL                                                                                            |
+| `get_attachment_content`     | Return an attachment inline (up to 2 MB) with its metadata; offered instead of `download_attachment` in HTTP mode and with `--read-only`              |
+| `list_room_locations`        | List known room booking sites for this instance                                                                                                       |
+| `discover_rooms`             | Scan reservation history to build a local room catalogue                                                                                              |
+| `search_rooms`               | Find rooms by name and get their numeric IDs (needed for booking)                                                                                     |
+| `find_available_rooms`       | List rooms not already booked in a given time window                                                                                                  |
+| `get_room_reservations`      | List all confirmed reservations in a location within a time window                                                                                    |
+| `book_room`                  | Create a room booking (requires Classic API write scope; same-day only)                                                                               |
+
+All tools accept an optional `instance` parameter to select which Indico server
+to query.
+<!-- --8<-- [end:tools] -->
+
+<!-- --8<-- [start:installation] -->
 
 ## Requirements
 
@@ -43,6 +55,10 @@ git clone <repo>
 cd indico-mcp
 uv sync
 ```
+
+<!-- --8<-- [end:installation] -->
+
+<!-- --8<-- [start:configuration] -->
 
 ## Configuration
 
@@ -72,11 +88,16 @@ INDICO_SU_URL=https://indico.fysik.su.se
 INDICO_SU_TOKEN=indp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-`INDICO_DEFAULT` sets which instance is used when no `instance=` argument is passed to a tool. Tokens are optional for public-only access.
+`INDICO_DEFAULT` sets which instance is used when no `instance=` argument is
+passed to a tool. Tokens are optional for public-only access.
 
 ### Room booking setup
 
-Room booking tools (`search_rooms`, `find_available_rooms`, `book_room`) require knowing the **site name** as configured in Indico's room booking module. These names are not discoverable via the API — you must look them up in the Indico room booking interface (they appear as location headings, e.g. `"AlbaNova Main Building"`, `"Albano Building 3"`).
+Room booking tools (`search_rooms`, `find_available_rooms`, `book_room`) require
+knowing the **site name** as configured in Indico's room booking module. These
+names are not discoverable via the API — you must look them up in the Indico
+room booking interface (they appear as location headings, e.g.
+`"AlbaNova Main Building"`, `"Albano Building 3"`).
 
 #### 1. Configure site names
 
@@ -90,26 +111,47 @@ For single-instance: `INDICO_ROOM_LOCATIONS=Main Building,Building 40`
 
 #### 2. Run room discovery
 
-Once site names are configured, run `discover_rooms` once (e.g. by asking your agent to do it). This scans reservation history across all configured sites and saves a local room catalogue to `~/.indico_mcp/{instance}_rooms.json` (override the directory with `INDICO_ROOMS_CACHE_DIR`).
+Once site names are configured, run `discover_rooms` once (e.g. by asking your
+agent to do it). This scans reservation history across all configured sites and
+saves a local room catalogue to `~/.indico_mcp/{instance}_rooms.json` (override
+the directory with `INDICO_ROOMS_CACHE_DIR`).
 
-After discovery, `search_rooms` finds rooms by partial name across all catalogued sites without needing a location argument. Rooms with no booking history are found on-the-fly via Indico's room name search endpoint, so discovery does not need to be exhaustive.
+After discovery, `search_rooms` finds rooms by partial name across all
+catalogued sites without needing a location argument. Rooms with no booking
+history are found on-the-fly via Indico's room name search endpoint, so
+discovery does not need to be exhaustive.
 
-Re-run `discover_rooms` periodically (or whenever new rooms are added) to keep the catalogue fresh. The agent will offer to run it automatically if the cache file is missing when a room operation is requested.
+Re-run `discover_rooms` periodically (or whenever new rooms are added) to keep
+the catalogue fresh. The agent will offer to run it automatically if the cache
+file is missing when a room operation is requested.
 
 ### Getting a token
 
 1. Log in to your Indico instance
 2. Go to **My Profile → Personal Tokens** (or `/user/tokens/`)
 3. Click **Create token**
-4. Give it a name and enable the **Classic API (read)** scope — this grants read access to the event export API
-5. If you also need write access (creating events, bookings), enable **Classic API (read and write)** instead
+4. Give it a name and enable the **Classic API (read)** scope — this grants read
+   access to the event export API
+5. If you also need write access (creating events, bookings), enable **Classic
+   API (read and write)** instead
 6. Copy the generated token (starts with `indp_`)
 
-> **Note on scope naming:** The scope is labelled "Classic API" in the UI but this refers to Indico's HTTP Export API (`/export/`), which is the only way to programmatically read event and contribution data. Despite the name, using it with a modern Bearer token (`indp_...`) is the current recommended approach — the deprecated system is the old API *key* (a separate, shorter token found under My Profile → HTTP API).
+> **Note on scope naming:** The scope is labelled "Classic API" in the UI but
+> this refers to Indico's HTTP Export API (`/export/`), which is the only way to
+> programmatically read event and contribution data. Despite the name, using it
+> with a modern Bearer token (`indp_...`) is the current recommended approach —
+> the deprecated system is the old API _key_ (a separate, shorter token found
+> under My Profile → HTTP API).
+
+<!-- --8<-- [end:configuration] -->
+
+<!-- --8<-- [start:connecting] -->
 
 ## Connecting to Claude
 
-Run `claude add indico -- uv run --directory /path/to/indico-mcp indico-mcp` or manually add to your Claude config (`~/.claude.json` or Claude Desktop settings):
+Run `claude add indico -- uv run --directory /path/to/indico-mcp indico-mcp` or
+manually add to your Claude config (`~/.claude.json` or Claude Desktop
+settings):
 
 ```json
 {
@@ -122,7 +164,8 @@ Run `claude add indico -- uv run --directory /path/to/indico-mcp indico-mcp` or 
 }
 ```
 
-The `.env` file in the project directory is loaded automatically. Alternatively, pass configuration directly via the `env` block in the MCP config:
+The `.env` file in the project directory is loaded automatically. Alternatively,
+pass configuration directly via the `env` block in the MCP config:
 
 ```json
 {
@@ -143,6 +186,10 @@ The `.env` file in the project directory is loaded automatically. Alternatively,
 }
 ```
 
+<!-- --8<-- [end:connecting] -->
+
+<!-- --8<-- [start:http-server] -->
+
 ## Running as a shared HTTP server
 
 For a server that many users reach over the network (for example behind an MCP
@@ -158,11 +205,11 @@ The MCP endpoint is `/mcp`, and `/healthz` answers `ok` without authentication.
 In this mode the server holds **no Indico token of its own**. Every request must
 carry the caller's own Indico token as `Authorization: Bearer <token>`: a
 personal token (`indp_…`) or an OAuth access token issued by that Indico
-instance. The server checks the token with `GET /api/user/` before any tool
-runs and uses it for every Indico call made on that request.
+instance. The server checks the token with `GET /api/user/` before any tool runs
+and uses it for every Indico call made on that request.
 
-- A missing, invalid, or revoked token gets **HTTP 401**, so the client knows
-  to re-authorise.
+- A missing, invalid, or revoked token gets **HTTP 401**, so the client knows to
+  re-authorise.
 - If Indico cannot be reached for the check, the answer is **HTTP 503**, not
   401: an outage is not a bad token.
 - A successful check is cached for 60 s (`--auth-cache-ttl`); a failed one is
@@ -183,8 +230,8 @@ Tools that would write to the server's own disk are swapped out in HTTP mode:
 - `discover_rooms` is not offered, and the room tools never read a rooms cache
   file, because one catalogue would be shared by every caller. They use the
   configured `INDICO_ROOM_LOCATIONS` and live lookups instead.
-- `book_room` takes no `booked_for` argument: the caller's own token is
-  always the one booking.
+- `book_room` takes no `booked_for` argument: the caller's own token is always
+  the one booking.
 
 `--read-only` (either transport) hides `book_room`, the only tool that changes
 anything in Indico, and the tools that write to local disk
@@ -196,8 +243,11 @@ the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,
 so a shared token can never be served to every caller. Run one server per
 instance.
 
-To run the end-to-end tests against a real instance, see
-`tests/test_e2e_indico.py`.
+To run the end-to-end tests against a real instance, see `tests/integration/`
+(`pixi run test-slow`).
+<!-- --8<-- [end:http-server] -->
+
+<!-- --8<-- [start:usage] -->
 
 ## Usage examples
 
@@ -245,26 +295,48 @@ list_event_attachments(event_id=1234567, contribution_id=42, instance="cern")
 download_attachment(download_url="https://indico.cern.ch/event/.../file.pdf")
 ```
 
+<!-- --8<-- [end:usage] -->
+
+<!-- --8<-- [start:how-it-works] -->
+
 ## How it works
 
-The server uses the [Indico HTTP Export API](https://docs.getindico.io/en/stable/http-api/) (`/export/`) with `detail=contributions` and `detail=sessions` query parameters to retrieve structured agenda data. Authentication uses a standard `Authorization: Bearer <token>` header. The `/api/` endpoints in Indico are write-only (POST); all read operations go through `/export/`.
+The server uses the
+[Indico HTTP Export API](https://docs.getindico.io/en/stable/http-api/)
+(`/export/`) with `detail=contributions` and `detail=sessions` query parameters
+to retrieve structured agenda data. Authentication uses a standard
+`Authorization: Bearer <token>` header. The `/api/` endpoints in Indico are
+write-only (POST); all read operations go through `/export/`.
 
-File attachments are discovered via the `folders` structure included in the export API response, which provides direct download URLs, filenames, content types, and sizes. Downloads are authenticated with the same Bearer token and saved locally (to a temp directory by default, or a specified path). Maximum file size is 100 MB.
+File attachments are discovered via the `folders` structure included in the
+export API response, which provides direct download URLs, filenames, content
+types, and sizes. Downloads are authenticated with the same Bearer token and
+saved locally (to a temp directory by default, or a specified path). Maximum
+file size is 100 MB.
 
-Built-in minutes are separate from file attachments. When present, a normalized `note` object is included in event details, contributions, and session blocks; its `html` field contains the formatted minutes. Use `get_event_details` for event minutes, `get_event_contributions` for contribution minutes, and `get_event_sessions` for session-block and nested contribution minutes. Category event listings omit event notes to keep results compact. Availability depends on what the instance exports and the caller can access.
+Built-in minutes are separate from file attachments. When present, a normalized
+`note` object is included in event details, contributions, and session blocks;
+its `html` field contains the formatted minutes. Use `get_event_details` for
+event minutes, `get_event_contributions` for contribution minutes, and
+`get_event_sessions` for session-block and nested contribution minutes. Category
+event listings omit event notes to keep results compact. Availability depends on
+what the instance exports and the caller can access.
 
-Notes contain `html` (unchanged export HTML), `url`, and `modified` (the export's
-`modified_dt` timestamp), when available. The export's numeric `user` ID and
-other fields are omitted. Missing or null fields and empty note objects are
-omitted. HTML is passed through without sanitization or conversion; consumers
-that render it should apply their own HTML sanitization.
+Notes contain `html` (unchanged export HTML), `url`, and `modified` (the
+export's `modified_dt` timestamp), when available. The export's numeric `user`
+ID and other fields are omitted. Missing or null fields and empty note objects
+are omitted. HTML is passed through without sanitization or conversion;
+consumers that render it should apply their own HTML sanitization.
 
 `include_notes` defaults to `True` on those three detailed tools; set it to
 `False` to omit notes throughout the returned structure, including nested
-contributions. `get_category_contributions` defaults to `include_notes=False`
-to keep category-wide results compact, with explicit opt-in using `True`.
-Note inclusion is independent of `include_attachments`. This controls the MCP
-output; it does not exclude notes from Indico's underlying export response.
+contributions. `get_category_contributions` defaults to `include_notes=False` to
+keep category-wide results compact, with explicit opt-in using `True`. Note
+inclusion is independent of `include_attachments`. This controls the MCP output;
+it does not exclude notes from Indico's underlying export response.
+<!-- --8<-- [end:how-it-works] -->
+
+<!-- --8<-- [start:privacy] -->
 
 ## Data Sensitivity & Privacy
 
@@ -276,10 +348,11 @@ restricted-access talks, personnel matters, and similar content.
 
 When an AI assistant calls tools such as `get_event_details`,
 `get_event_contributions`, `get_event_sessions`, or `list_event_attachments`,
-the returned data (including built-in minutes, titles, abstracts, speaker names, and descriptions) is forwarded
-to the underlying language model. If you are using a cloud-hosted LLM provider
-(e.g. Anthropic Claude, OpenAI GPT), **this data leaves your local machine** and
-is processed by the provider according to their data-handling policies.
+the returned data (including built-in minutes, titles, abstracts, speaker names,
+and descriptions) is forwarded to the underlying language model. If you are
+using a cloud-hosted LLM provider (e.g. Anthropic Claude, OpenAI GPT), **this
+data leaves your local machine** and is processed by the provider according to
+their data-handling policies.
 
 Similarly, when `download_attachment` is used and the AI reads the downloaded
 file, the file content is forwarded to the LLM provider.
@@ -307,21 +380,30 @@ Apply the **principle of least privilege**:
 ### Room booking
 
 The `book_room` tool creates **real reservations** immediately. Always confirm
-all booking details with the user before calling `book_room` with `dry_run=False`,
-and never retry automatically on network failures — each retry may create a
-duplicate booking.
+all booking details with the user before calling `book_room` with
+`dry_run=False`, and never retry automatically on network failures — each retry
+may create a duplicate booking.
+<!-- --8<-- [end:privacy] -->
 
 ## Contributing
 
-Feature requests and bug reports are welcome. Contributions are especially encouraged from Indico users who can test new functionality against a real instance before submitting a pull request — the Indico API has enough instance-to-instance variation that untested changes are hard to review reliably.
+Feature requests and bug reports are welcome. Contributions are especially
+encouraged from Indico users who can test new functionality against a real
+instance before submitting a pull request — the Indico API has enough
+instance-to-instance variation that untested changes are hard to review
+reliably.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a development environment, run the tests, and get a pull request merged.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a development
+environment, run the tests, and get a pull request merged.
 
-Substantial contributions will be recognised by adding the contributor as an author.
+Substantial contributions will be recognised by adding the contributor as an
+author.
 
 ## Contributors
 
-Everyone who contributes is credited here, following the [all-contributors](https://allcontributors.org) specification ([emoji key](https://allcontributors.org/docs/en/emoji-key)).
+Everyone who contributes is credited here, following the
+[all-contributors](https://allcontributors.org) specification
+([emoji key](https://allcontributors.org/docs/en/emoji-key)).
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
@@ -345,4 +427,6 @@ Everyone who contributes is credited here, following the [all-contributors](http
 
 Copyright (c) 2026 Christian Ohm. MIT License — see the [LICENSE](LICENSE) file.
 
-Indico itself is also [MIT licensed](https://github.com/indico/indico/blob/master/LICENSE), so this can perhaps be absorbed into that repository.
+Indico itself is also
+[MIT licensed](https://github.com/indico/indico/blob/master/LICENSE), so this
+can perhaps be absorbed into that repository.

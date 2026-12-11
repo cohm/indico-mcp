@@ -10,19 +10,75 @@ Authentication: Authorization: Bearer <token>
 """
 
 import http.cookiejar
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
 from .config import InstanceConfig
 
+# A query-string value. None means "omit": the request methods drop it.
+_ParamValue = str | int | float | bool | None
+
+# How much of a download's error body is read: enough for Indico's OAuth error
+# page or JSON error, while a large error body stays unread.
+_MAX_ERROR_BODY = 64 * 1024
+
+# The export API answers a bearer token it refuses with HTTP 400 and an HTML
+# error page containing e.g. "OAuth error: invalid_token: <description>".
+_OAUTH_ERROR_RE = re.compile(r"OAuth error: ([a-z_]+)(?::\s*([^<]*))?")
+
+# The token types on <indico-url>/user/tokens/ that grant each legacy scope.
+# The "Everything" types grant neither, so /export/ refuses them.
+_SCOPE_TOKEN_TYPES = {
+    "read:legacy_api": "'Classic API (read only)' or 'Classic API (read and write)'",
+    "write:legacy_api": "'Classic API (read and write)'",
+}
+
+
+def default_credential_hint(base_url: str) -> str:
+    """Advice appended to every token error unless the caller supplies its own.
+
+    It says where Indico manages tokens without naming how this server got its
+    token (an environment variable in stdio mode, the caller's bearer token in
+    HTTP mode), so a caller that knows the mode can pass a sharper hint.
+    """
+    return f"Indico API tokens are managed at {base_url}/user/tokens/."
+
+
+def _json_body(resp: httpx.Response) -> dict[str, Any]:
+    if "json" not in resp.headers.get("content-type", ""):
+        return {}
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _oauth_error(resp: httpx.Response) -> tuple[str, str] | None:
+    """Return (error, description) if Indico refused the request's token.
+
+    Indico reports this either as a JSON body ({"error": ..., "error_description"
+    or "message": ...}) or, from the export API, as an HTML error page.
+    """
+    body = _json_body(resp)
+    if isinstance(body.get("error"), str):
+        description = body.get("error_description") or body.get("message") or ""
+        return body["error"], str(description).strip().rstrip(".")
+    if m := _OAUTH_ERROR_RE.search(resp.text):
+        return m.group(1), (m.group(2) or "").strip().rstrip(".")
+    return None
+
 
 @dataclass
 class DownloadResult:
     """Result of a binary file download."""
+
     content: bytes
     filename: str
     content_type: str
@@ -33,6 +89,7 @@ class IndicoError(Exception):
     """Raised when the Indico API returns an error."""
 
     def __init__(self, message: str, status_code: int | None = None) -> None:
+        """Record the message and, if there was one, Indico's HTTP status."""
         super().__init__(message)
         self.status_code = status_code
 
@@ -46,7 +103,10 @@ class FileTooLargeError(IndicoError):
     reading stopped.
     """
 
-    def __init__(self, message: str, *, filename: str, content_type: str, size: int) -> None:
+    def __init__(
+        self, message: str, *, filename: str, content_type: str, size: int
+    ) -> None:
+        """Record the refused file's metadata alongside the message."""
         super().__init__(message)
         self.filename = filename
         self.content_type = content_type
@@ -54,18 +114,26 @@ class FileTooLargeError(IndicoError):
 
 
 class IndicoClient:
+    """Async client for one Indico instance's export, REST and web endpoints."""
+
     def __init__(
         self,
         instance: InstanceConfig,
         token_provider: Callable[[], str | None] | None = None,
+        *,
+        credential_hint: str | None = None,
     ) -> None:
-        """
+        """Create a client for ``instance``.
+
         token_provider: called on every request to get the bearer token. When
         omitted, the instance's configured token is used. The HTTP transport
         passes a provider that returns the calling user's own token, so one
         client serves many users without ever holding a shared credential.
         """
         self._base_url = instance.base_url
+        self._credential_hint = credential_hint or default_credential_hint(
+            instance.base_url
+        )
         self._base_host = urlparse(instance.base_url).netloc
         self._token_provider = token_provider or (lambda: instance.token)
         # The client is shared by every caller in HTTP mode, and so would be
@@ -87,11 +155,107 @@ class IndicoClient:
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     async def aclose(self) -> None:
+        """Close the underlying HTTP connection pool."""
         await self._http.aclose()
 
-    async def export(self, resource: str, **params: object) -> dict:
+    def _raise_for_indico_error(
+        self,
+        resp: httpx.Response,
+        context: str,
+        *,
+        scope: str | None = None,
+        expect_json: bool = True,
+    ) -> None:
+        """Raise an IndicoError that says which of the failure states this is.
+
+        The states an agent must tell apart are: no token configured, a token
+        Indico refuses (invalid, or lacking ``scope``), and an endpoint that is
+        absent or disabled on this instance. ``context`` names what was
+        requested; ``expect_json`` makes an HTML answer (a login page) an error.
         """
-        GET /export/{resource}.json
+        status = resp.status_code
+        # Check the request actually sent: a token may be added per request
+        # rather than set as a client default.
+        has_token = "Authorization" in resp.request.headers
+        hint = self._credential_hint
+
+        if resp.is_client_error and (oauth := _oauth_error(resp)):
+            error, description = oauth
+            detail = f"{error}: {description}" if description else error
+            scope_hint = ""
+            if error == "insufficient_scope" and scope:
+                token_types = _SCOPE_TOKEN_TYPES.get(scope)
+                scope_hint = f" This request needs the '{scope}' scope" + (
+                    f", which only {token_types} tokens grant ('Everything' tokens do not)."
+                    if token_types
+                    else "."
+                )
+            msg = f"Indico rejected the token: {detail}.{scope_hint} {hint}"
+            raise IndicoError(msg, status)
+
+        no_token = f"No token is configured for this instance, so only public content is accessible. {hint}"
+
+        if status == 401:
+            if not has_token:
+                msg = f"Indico requires a token for {context} (HTTP 401). {no_token}"
+                raise IndicoError(msg, 401)
+            msg = f"Indico rejected the token for {context} (HTTP 401). {hint}"
+            raise IndicoError(msg, 401)
+        if status == 403:
+            if not has_token:
+                msg = f"Indico denied access to {context} (HTTP 403). {no_token}"
+                raise IndicoError(msg, 403)
+            scope_note = f", or the token may lack the '{scope}' scope" if scope else ""
+            msg = (
+                f"Indico denied access to {context} (HTTP 403): the token's owner may "
+                f"lack permission{scope_note}."
+            )
+            raise IndicoError(
+                msg,
+                403,
+            )
+        if status in (404, 405):
+            rest_note = (
+                " The endpoint is absent on this Indico version, or its REST API is disabled."
+                if str(resp.request.url).startswith(f"{self._base_url}/api/")
+                else ""
+            )
+            msg = f"Indico has no {context} (HTTP {status}).{rest_note}"
+            raise IndicoError(msg, status)
+        if not resp.is_success:
+            message = _json_body(resp).get("message")
+            msg = (
+                f"Indico returned HTTP {status} for {context}"
+                f"{': ' + str(message) if message else ''}."
+            )
+            raise IndicoError(
+                msg,
+                status,
+            )
+        if expect_json and "text/html" in resp.headers.get("content-type", ""):
+            if not has_token:
+                msg = (
+                    f"Indico returned an HTML page instead of JSON for {context}, "
+                    f"probably a login page. {no_token}"
+                )
+                raise IndicoError(
+                    msg,
+                    status,
+                )
+            scope_note = ""
+            if scope:
+                token_types = _SCOPE_TOKEN_TYPES.get(scope)
+                scope_note = f" The token may lack the '{scope}' scope" + (
+                    f" ({token_types} tokens)." if token_types else "."
+                )
+            msg = f"Indico returned HTML instead of JSON for {context}.{scope_note}"
+            raise IndicoError(
+                msg,
+                status,
+            )
+
+    async def export(self, resource: str, **params: _ParamValue) -> dict[str, Any]:
+        """GET /export/{resource}.json.
 
         resource examples: "categ/269", "event/9531", "event/search/OKC"
         Requires 'legacy_api' scope on the Bearer token.
@@ -102,58 +266,32 @@ class IndicoClient:
         try:
             resp = await self._http.get(url, params=clean_params, headers=auth_headers)
         except httpx.RequestError as exc:
-            raise IndicoError(f"Network error reaching {self._base_url}: {exc}") from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
-        if resp.status_code == 401:
-            raise IndicoError(
-                "Authentication failed. Check INDICO_TOKEN is set and valid.", 401
-            )
-        if resp.status_code == 403:
-            raise IndicoError(
-                "Access denied. The token may lack the 'legacy_api' scope.", 403
-            )
-        if resp.status_code == 404:
-            raise IndicoError(f"Resource not found: {resource}", 404)
-        if not resp.is_success or "text/html" in resp.headers.get("content-type", ""):
-            token_hint = (
-                " No token is configured for this instance, so authenticated export endpoints may return an HTML login page."
-                if not auth_headers
-                else ""
-            )
-            raise IndicoError(
-                "Indico returned HTML instead of JSON. "
-                "Ensure the token has the 'Classic API' scope enabled "
-                f"(My Profile → Personal Tokens on {self._base_url}).{token_hint}",
-                resp.status_code,
-            )
+        self._raise_for_indico_error(
+            resp, f"export resource '{resource}'", scope="read:legacy_api"
+        )
+        body: dict[str, Any] = resp.json()
+        return body
 
-        return resp.json()
-
-    async def api(self, path: str, **params: object) -> dict:
-        """
-        GET /api/{path}
-        """
+    async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
+        """GET /api/{path}."""
         clean_params = {k: v for k, v in params.items() if v is not None}
         url = f"{self._base_url}/api/{path.lstrip('/')}"
         try:
-            resp = await self._http.get(url, params=clean_params, headers=self._auth_headers())
-        except httpx.RequestError as exc:
-            raise IndicoError(f"Network error reaching {self._base_url}: {exc}") from exc
-
-        if resp.status_code == 401:
-            raise IndicoError("Authentication failed. Check INDICO_TOKEN.", 401)
-        if resp.status_code == 403:
-            raise IndicoError("Access denied.", 403)
-        if resp.status_code == 404:
-            raise IndicoError(f"API endpoint not found: {path}", 404)
-        if not resp.is_success:
-            raise IndicoError(
-                f"Indico returned HTTP {resp.status_code} for {url}", resp.status_code
+            resp = await self._http.get(
+                url, params=clean_params, headers=self._auth_headers()
             )
+        except httpx.RequestError as exc:
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
-        return resp.json()
+        self._raise_for_indico_error(resp, f"API endpoint '{path}'", expect_json=False)
+        body: dict[str, Any] = resp.json()
+        return body
 
-    async def post_form(self, path: str, **data: object) -> dict:
+    async def post_form(self, path: str, **data: object) -> dict[str, Any]:
         """
         POST /api/{path}  with form-encoded body.
 
@@ -163,30 +301,21 @@ class IndicoClient:
         clean_data = {k: str(v) for k, v in data.items() if v is not None}
         url = f"{self._base_url}/api/{path.lstrip('/')}"
         try:
-            resp = await self._http.post(url, data=clean_data, headers=self._auth_headers())
+            resp = await self._http.post(
+                url, data=clean_data, headers=self._auth_headers()
+            )
         except httpx.RequestError as exc:
-            raise IndicoError(f"Network error reaching {self._base_url}: {exc}") from exc
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
-        if resp.status_code == 401:
-            raise IndicoError(
-                "Authentication failed. The token needs the 'write:legacy_api' scope "
-                "to perform write operations.", 401
-            )
-        if resp.status_code == 403:
-            raise IndicoError(
-                "Access denied — ensure the token has the 'Classic API (read and write)' "
-                "scope enabled and that you have permission to book the requested room.", 403
-            )
-        if not resp.is_success:
-            raise IndicoError(
-                f"Indico returned HTTP {resp.status_code} for {url}", resp.status_code
-            )
+        self._raise_for_indico_error(
+            resp, f"API endpoint '{path}'", scope="write:legacy_api", expect_json=False
+        )
+        body: dict[str, Any] = resp.json()
+        return body
 
-        return resp.json()
-
-    async def get(self, path: str, **params: object) -> dict:
-        """
-        GET {base_url}/{path}  (arbitrary path, no prefix added)
+    async def get(self, path: str, **params: _ParamValue) -> dict[str, Any]:
+        """GET {base_url}/{path}, an arbitrary path with no prefix added.
 
         Used for internal Indico web endpoints such as /category/search that are
         not under /api/ or /export/.
@@ -194,24 +323,42 @@ class IndicoClient:
         clean_params = {k: v for k, v in params.items() if v is not None}
         url = f"{self._base_url}/{path.lstrip('/')}"
         try:
-            resp = await self._http.get(url, params=clean_params, headers=self._auth_headers())
-        except httpx.RequestError as exc:
-            raise IndicoError(f"Network error reaching {self._base_url}: {exc}") from exc
-
-        if resp.status_code == 401:
-            raise IndicoError("Authentication failed. Check INDICO_TOKEN.", 401)
-        if resp.status_code == 403:
-            raise IndicoError("Access denied.", 403)
-        if resp.status_code == 404:
-            raise IndicoError(f"Endpoint not found: {path}", 404)
-        if not resp.is_success or "text/html" in resp.headers.get("content-type", ""):
-            raise IndicoError(
-                f"Indico returned HTTP {resp.status_code} for {url}", resp.status_code
+            resp = await self._http.get(
+                url, params=clean_params, headers=self._auth_headers()
             )
+        except httpx.RequestError as exc:
+            msg = f"Network error reaching {self._base_url}: {exc}"
+            raise IndicoError(msg) from exc
 
-        return resp.json()
+        self._raise_for_indico_error(resp, f"endpoint '{path}'")
+        body: dict[str, Any] = resp.json()
+        return body
 
-    async def download(self, url: str, max_size: int = 100 * 1024 * 1024) -> DownloadResult:
+    async def _raise_for_download_error(self, resp: httpx.Response, url: str) -> None:
+        """Raise the IndicoError for a streamed download's error response.
+
+        The error helper looks in the body for Indico's OAuth error, which sits
+        near the top of the page, so only the first _MAX_ERROR_BODY bytes are
+        read: a huge error body is never held whole.
+        """
+        head = bytearray()
+        async for chunk in resp.aiter_bytes():
+            head += chunk
+            if len(head) >= _MAX_ERROR_BODY:
+                break
+        # Only the content-type is carried over: aiter_bytes() has already
+        # decoded the body, so a content-encoding header would decode it twice.
+        bounded = httpx.Response(
+            resp.status_code,
+            headers={"content-type": resp.headers.get("content-type", "")},
+            content=bytes(head[:_MAX_ERROR_BODY]),
+            request=resp.request,
+        )
+        self._raise_for_indico_error(bounded, f"file {url}", expect_json=False)
+
+    async def download(
+        self, url: str, max_size: int = 100 * 1024 * 1024
+    ) -> DownloadResult:
         """
         Download a binary file from an Indico download URL.
 
@@ -229,40 +376,36 @@ class IndicoClient:
         # and avoid sending the auth token to unintended hosts.
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
-            raise IndicoError(
-                f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
-            )
+            msg = f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
+            raise IndicoError(msg)
         if parsed.netloc != self._base_host:
-            raise IndicoError(
+            msg = (
                 f"Download URL host '{parsed.netloc}' does not match the configured "
                 f"Indico instance '{self._base_host}'. Downloads are restricted to "
                 "the configured Indico host."
             )
+            raise IndicoError(msg)
 
         # Stream the body so the size limit caps what is read into memory, not
         # only what is returned: a refused file is never held whole.
         try:
-            async with self._http.stream("GET", url, headers=self._auth_headers()) as resp:
+            async with self._http.stream(
+                "GET", url, headers=self._auth_headers()
+            ) as resp:
                 # Belt-and-suspenders: verify no cross-host redirect occurred.
                 # httpx already strips the Authorization header on cross-host redirects
                 # (RFC behaviour), but we refuse the result anyway to avoid surprises.
                 final_host = urlparse(str(resp.url)).netloc
                 if final_host and final_host != self._base_host:
-                    raise IndicoError(
+                    msg = (
                         f"Download redirected to an unexpected host '{final_host}'. "
                         "Refusing to process content from an untrusted host."
                     )
+                    raise IndicoError(msg)
 
-                if resp.status_code == 401:
-                    raise IndicoError("Authentication failed. Check INDICO_TOKEN.", 401)
-                if resp.status_code == 403:
-                    raise IndicoError("Access denied — file may be protected.", 403)
-                if resp.status_code == 404:
-                    raise IndicoError("File not found.", 404)
                 if not resp.is_success:
-                    raise IndicoError(
-                        f"Download failed with HTTP {resp.status_code}", resp.status_code
-                    )
+                    await self._raise_for_download_error(resp, url)
+                self._raise_for_indico_error(resp, f"file {url}", expect_json=False)
 
                 # Extract filename from Content-Disposition header or URL.
                 # Use only the basename to prevent path-traversal via a crafted header.
@@ -270,8 +413,8 @@ class IndicoClient:
                 cd = resp.headers.get("content-disposition", "")
                 if "filename=" in cd:
                     # Parse filename from header (handles both quoted and unquoted)
-                    for part in cd.split(";"):
-                        part = part.strip()
+                    for raw_part in cd.split(";"):
+                        part = raw_part.strip()
                         if part.startswith("filename="):
                             filename = part.split("=", 1)[1].strip().strip('"')
                             break
@@ -285,7 +428,9 @@ class IndicoClient:
                 if filename in ("", "..", "."):
                     filename = "download"
 
-                content_type = resp.headers.get("content-type", "application/octet-stream")
+                content_type = resp.headers.get(
+                    "content-type", "application/octet-stream"
+                )
 
                 def too_large(size: str, size_bytes: int) -> FileTooLargeError:
                     return FileTooLargeError(
@@ -303,10 +448,12 @@ class IndicoClient:
                 async for chunk in resp.aiter_bytes():
                     buf += chunk
                     if len(buf) > max_size:
-                        raise too_large(f"at least {len(buf)}", len(buf))
+                        msg = f"at least {len(buf)}"
+                        raise too_large(msg, len(buf))
                 content = bytes(buf)
         except httpx.RequestError as exc:
-            raise IndicoError(f"Network error downloading file: {exc}") from exc
+            msg = f"Network error downloading file: {exc}"
+            raise IndicoError(msg) from exc
 
         return DownloadResult(
             content=content,

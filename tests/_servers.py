@@ -12,18 +12,24 @@ import uvicorn
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port: int = s.getsockname()[1]
+        return port
 
 
 @contextmanager
 def serve(app, port: int) -> Iterator[None]:
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", log_config=None))
+    srv = uvicorn.Server(
+        uvicorn.Config(
+            app, host="127.0.0.1", port=port, log_level="warning", log_config=None
+        )
+    )
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not srv.started:
         if time.monotonic() > deadline:
-            raise RuntimeError("uvicorn did not start")
+            msg = "uvicorn did not start"
+            raise RuntimeError(msg)
         time.sleep(0.02)
     try:
         yield

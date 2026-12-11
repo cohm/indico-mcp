@@ -1,8 +1,12 @@
 import pytest
 
 from indico_mcp import server
-from indico_mcp.models import normalize_contribution, normalize_event, normalize_note, normalize_session
-
+from indico_mcp.models import (
+    normalize_contribution,
+    normalize_event,
+    normalize_note,
+    normalize_session,
+)
 
 EVENT_NOTE = {
     "html": "<p>Event minutes &amp; decisions</p>",
@@ -19,8 +23,12 @@ CONTRIBUTION_NOTE = {"html": "<p>Contribution minutes</p>"}
 BLOCK_NOTE = {"html": "<p>Block minutes</p>"}
 
 
-@pytest.mark.parametrize("normalizer", [normalize_event, normalize_contribution, normalize_session])
-@pytest.mark.parametrize("note", [None, {}, {"html": None, "url": None, "modified_dt": None}, {"user": 7}])
+@pytest.mark.parametrize(
+    "normalizer", [normalize_event, normalize_contribution, normalize_session]
+)
+@pytest.mark.parametrize(
+    "note", [None, {}, {"html": None, "url": None, "modified_dt": None}, {"user": 7}]
+)
 def test_absent_or_empty_notes_are_omitted(normalizer, note):
     assert "note" not in normalizer({"id": "1", "note": note}, include_note=True)
     assert "note" not in normalizer({"id": "1"}, include_note=True)
@@ -29,23 +37,35 @@ def test_absent_or_empty_notes_are_omitted(normalizer, note):
 @pytest.fixture
 def raw_event(monkeypatch):
     contribution = {
-        "id": "2", "title": "Talk", "note": CONTRIBUTION_NOTE,
+        "id": "2",
+        "title": "Talk",
+        "note": CONTRIBUTION_NOTE,
         "folders": [{"title": "Slides", "attachments": [{"id": 5, "type": "file"}]}],
     }
-    event = {"id": "1", "title": "Meeting", "note": EVENT_NOTE,
-             "contributions": [contribution],
-             "sessions": [{"id": 3, "title": "Block", "note": BLOCK_NOTE,
-                           "contributions": [contribution]}]}
+    event = {
+        "id": "1",
+        "title": "Meeting",
+        "note": EVENT_NOTE,
+        "contributions": [contribution],
+        "sessions": [
+            {
+                "id": 3,
+                "title": "Block",
+                "note": BLOCK_NOTE,
+                "contributions": [contribution],
+            }
+        ],
+    }
 
     class Client:
-        async def export(self, resource, **params):
+        async def export(self, _resource, **_params):
             return {"results": [event]}
 
-    monkeypatch.setattr(server, "_client", lambda instance: Client())
+    monkeypatch.setattr(server, "_client", lambda _instance: Client())
     return event
 
 
-def assert_no_notes(value):
+def assert_no_notes(value: object) -> None:
     if isinstance(value, dict):
         assert "note" not in value
         for child in value.values():
@@ -56,7 +76,8 @@ def assert_no_notes(value):
 
 
 @pytest.mark.asyncio
-async def test_minutes_reach_detailed_tools_by_default(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_minutes_reach_detailed_tools_by_default():
     details = await server.get_event_details(1)
     assert details["note"] == NORMALIZED_EVENT_NOTE
     assert details["contributions"][0]["note"] == CONTRIBUTION_NOTE
@@ -68,8 +89,17 @@ async def test_minutes_reach_detailed_tools_by_default(raw_event):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool", [server.get_event_details, server.get_event_contributions, server.get_event_sessions])
-async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(raw_event, tool):
+@pytest.mark.parametrize(
+    "tool",
+    [
+        server.get_event_details,
+        server.get_event_contributions,
+        server.get_event_sessions,
+    ],
+)
+async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(
+    raw_event, tool
+):
     result = await tool(1, include_notes=False, include_attachments=True)
     assert_no_notes(result)
     if tool is server.get_event_details:
@@ -86,7 +116,8 @@ async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(raw_eve
 
 
 @pytest.mark.asyncio
-async def test_category_contributions_are_compact_unless_notes_requested(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_category_contributions_are_compact_unless_notes_requested():
     compact = await server.get_category_contributions(1)
     assert_no_notes(compact)
     assert compact[0]["event_id"] == "1"
@@ -98,7 +129,8 @@ async def test_category_contributions_are_compact_unless_notes_requested(raw_eve
 
 
 @pytest.mark.asyncio
-async def test_compact_event_search_still_omits_notes(raw_event):
+@pytest.mark.usefixtures("raw_event")
+async def test_compact_event_search_still_omits_notes():
     assert_no_notes(await server.search_category_events(1))
 
 
@@ -109,23 +141,41 @@ def test_normalizers_omit_notes_by_default_throughout_nested_results(raw_event):
 
 
 def test_event_note_opt_in_normalizes_export_fields():
-    assert normalize_event({"note": EVENT_NOTE}, include_note=True)["note"] == NORMALIZED_EVENT_NOTE
+    assert (
+        normalize_event({"note": EVENT_NOTE}, include_note=True)["note"]
+        == NORMALIZED_EVENT_NOTE
+    )
     assert "note" not in normalize_event({"note": None}, include_note=True)
 
 
-@pytest.mark.parametrize("normalizer", [normalize_event, normalize_contribution, normalize_session])
+@pytest.mark.parametrize(
+    "normalizer", [normalize_event, normalize_contribution, normalize_session]
+)
 def test_note_opt_in_normalizes_fields_without_mutating_export(normalizer):
     note = {**EVENT_NOTE, "extension": {"synthetic": True}}
-    assert normalizer({"note": note}, include_note=True)["note"] == NORMALIZED_EVENT_NOTE
+    assert (
+        normalizer({"note": note}, include_note=True)["note"] == NORMALIZED_EVENT_NOTE
+    )
     assert note == {**EVENT_NOTE, "extension": {"synthetic": True}}
 
 
-@pytest.mark.parametrize("html", ["", " <div class='minutes'>A &amp; B<br>\n<table><tr><td>1</td></tr></table></div> "])
+@pytest.mark.parametrize(
+    "html",
+    [
+        "",
+        " <div class='minutes'>A &amp; B<br>\n<table><tr><td>1</td></tr></table></div> ",
+    ],
+)
 def test_note_html_is_preserved_without_conversion(html):
-    assert normalize_note({"html": html, "url": None, "modified_dt": None}) == {"html": html}
+    assert normalize_note({"html": html, "url": None, "modified_dt": None}) == {
+        "html": html
+    }
 
 
 def test_note_with_only_metadata_omits_missing_content():
-    assert normalize_note({"url": EVENT_NOTE["url"], "modified_dt": EVENT_NOTE["modified_dt"]}) == {
-        "url": EVENT_NOTE["url"], "modified": EVENT_NOTE["modified_dt"],
+    assert normalize_note(
+        {"url": EVENT_NOTE["url"], "modified_dt": EVENT_NOTE["modified_dt"]}
+    ) == {
+        "url": EVENT_NOTE["url"],
+        "modified": EVENT_NOTE["modified_dt"],
     }

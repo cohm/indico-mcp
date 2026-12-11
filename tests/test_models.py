@@ -14,12 +14,14 @@ from indico_mcp.models import (
 
 
 @pytest.mark.parametrize(
-    "value, expected",
+    ("value", "expected"),
     [
         (None, None),
         ("2026-01-02", "2026-01-02"),
-        ({"date": "2026-01-02", "time": "09:30:00", "tz": "Europe/Zurich"},
-         "2026-01-02T09:30:00 (Europe/Zurich)"),
+        (
+            {"date": "2026-01-02", "time": "09:30:00", "tz": "Europe/Zurich"},
+            "2026-01-02T09:30:00 (Europe/Zurich)",
+        ),
         ({"date": "2026-01-02", "time": "09:30:00"}, "2026-01-02T09:30:00"),
         ({"date": "2026-01-02"}, "2026-01-02"),
         ({}, None),
@@ -30,7 +32,7 @@ def test_date_str(value, expected):
 
 
 @pytest.mark.parametrize(
-    "person, expected",
+    ("person", "expected"),
     [
         ({"fullName": "Doe, Jane", "first_name": "Ignored"}, "Doe, Jane"),
         ({"first_name": "Jane", "last_name": "Doe"}, "Jane Doe"),
@@ -106,9 +108,15 @@ def test_normalize_contribution_attachments_only_on_request():
             {
                 "title": "Slides",
                 "attachments": [
-                    {"id": 9, "title": "talk.pdf", "type": "file",
-                     "download_url": "https://indico.example/f/9", "filename": "talk.pdf",
-                     "content_type": "application/pdf", "size": 1234},
+                    {
+                        "id": 9,
+                        "title": "talk.pdf",
+                        "type": "file",
+                        "download_url": "https://indico.example/f/9",
+                        "filename": "talk.pdf",
+                        "content_type": "application/pdf",
+                        "size": 1234,
+                    },
                 ],
             }
         ],
@@ -135,28 +143,51 @@ def test_normalize_session_nests_contributions():
 
 
 def test_normalize_attachment_file_and_link():
-    file_att = normalize_attachment({
-        "id": 1, "type": "file", "title": "slides", "filename": "s.pdf",
-        "content_type": "application/pdf", "size": 10, "is_protected": False,
-        "link_url": "ignored-for-files",
-    })
+    file_att = normalize_attachment(
+        {
+            "id": 1,
+            "type": "file",
+            "title": "slides",
+            "filename": "s.pdf",
+            "content_type": "application/pdf",
+            "size": 10,
+            "is_protected": False,
+            "link_url": "ignored-for-files",
+        }
+    )
     assert file_att == {
-        "id": 1, "type": "file", "title": "slides", "filename": "s.pdf",
-        "content_type": "application/pdf", "size": 10,
+        "id": 1,
+        "type": "file",
+        "title": "slides",
+        "filename": "s.pdf",
+        "content_type": "application/pdf",
+        "size": 10,
     }
 
-    link_att = normalize_attachment({
-        "id": 2, "type": "link", "link_url": "https://example.org",
-        "is_protected": True, "filename": "ignored-for-links",
-    })
+    link_att = normalize_attachment(
+        {
+            "id": 2,
+            "type": "link",
+            "link_url": "https://example.org",
+            "is_protected": True,
+            "filename": "ignored-for-links",
+        }
+    )
     assert link_att == {
-        "id": 2, "type": "link", "link_url": "https://example.org", "is_protected": True,
+        "id": 2,
+        "type": "link",
+        "link_url": "https://example.org",
+        "is_protected": True,
     }
 
 
 def test_normalize_event_header():
-    assert normalize_event_header({"id": "5", "title": "Seminar", "startDate": "2026-01-02"}) == {
-        "event_id": "5", "event_title": "Seminar", "event_start": "2026-01-02",
+    assert normalize_event_header(
+        {"id": "5", "title": "Seminar", "startDate": "2026-01-02"}
+    ) == {
+        "event_id": "5",
+        "event_title": "Seminar",
+        "event_start": "2026-01-02",
     }
 
 
@@ -170,14 +201,18 @@ def test_normalize_reservation():
         "isConfirmed": False,
     }
     assert normalize_reservation(raw) == {
-        "id": 8, "room_id": 4, "room_name": "Room 1",
-        "start": "2026-01-02T10:00:00", "end": "2026-01-02T11:00:00",
-        "booked_for": "Jane Doe", "is_confirmed": False,
+        "id": 8,
+        "room_id": 4,
+        "room_name": "Room 1",
+        "start": "2026-01-02T10:00:00",
+        "end": "2026-01-02T11:00:00",
+        "booked_for": "Jane Doe",
+        "is_confirmed": False,
     }
 
 
 @pytest.mark.parametrize(
-    "response, expected",
+    ("response", "expected"),
     [
         ({"results": [{"id": 1}]}, [{"id": 1}]),
         ({"result": [{"id": 1}]}, [{"id": 1}]),

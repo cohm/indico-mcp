@@ -19,16 +19,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import httpx
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .client import IndicoError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
 log = logging.getLogger(__name__)
 
@@ -86,13 +90,15 @@ class IndicoTokenVerifier(TokenVerifier):
         cache_ttl_seconds: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Check tokens against ``base_url``'s /api/user/, caching successes."""
         super().__init__()
         self._user_url = f"{base_url.rstrip('/')}/api/user/"
         self._ttl = cache_ttl_seconds
         self._clock = clock
         self._cache: dict[str, _CacheEntry] = {}
 
-    def get_middleware(self) -> list:
+    def get_middleware(self) -> list[Middleware]:
+        """Add the middleware that turns an Indico outage into HTTP 503."""
         return [Middleware(_IndicoUnavailableMiddleware), *super().get_middleware()]
 
     def _prune(self, now: float) -> None:
@@ -100,6 +106,7 @@ class IndicoTokenVerifier(TokenVerifier):
             del self._cache[key]
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        """Return the caller's identity, or None if Indico refuses the token."""
         key = hashlib.sha256(token.encode()).hexdigest()
         now = self._clock()
         self._prune(now)
@@ -110,25 +117,32 @@ class IndicoTokenVerifier(TokenVerifier):
             async with httpx.AsyncClient(timeout=10.0) as http:
                 resp = await http.get(
                     self._user_url,
-                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/json",
+                    },
                 )
         except httpx.RequestError as exc:
-            raise IndicoUnavailableError(
-                f"Network error verifying token at {self._user_url}: {exc}"
-            ) from exc
+            msg = f"Network error verifying token at {self._user_url}: {exc}"
+            raise IndicoUnavailableError(msg) from exc
 
         if resp.status_code in (401, 403):
             # Never log the token itself; the status is enough to tell a
             # revoked token (401) from one lacking scope (403).
-            log.warning("Token refused: Indico answered HTTP %d at %s", resp.status_code, self._user_url)
+            log.warning(
+                "Token refused: Indico answered HTTP %d at %s",
+                resp.status_code,
+                self._user_url,
+            )
             return None
         if not resp.is_success:
             # Redirects are not followed, so the token never goes to another
             # host; name the target so a wrong base URL shows in the log.
             location = resp.headers.get("location")
             redirect = f" (redirect to {location})" if location else ""
+            msg = f"Indico returned HTTP {resp.status_code} verifying a token{redirect}"
             raise IndicoUnavailableError(
-                f"Indico returned HTTP {resp.status_code} verifying a token{redirect}",
+                msg,
                 resp.status_code,
             )
 
@@ -137,16 +151,14 @@ class IndicoTokenVerifier(TokenVerifier):
         except ValueError as exc:
             # A 200 that is not JSON (an HTML maintenance or login page) says
             # nothing about the token, so it is an outage, not a refusal.
-            raise IndicoUnavailableError(
-                f"Indico returned a non-JSON reply verifying a token at {self._user_url}"
-            ) from exc
+            msg = f"Indico returned a non-JSON reply verifying a token at {self._user_url}"
+            raise IndicoUnavailableError(msg) from exc
         if user is None:
             log.warning("Token refused: Indico returned no user at %s", self._user_url)
             return None
         if not isinstance(user, dict) or user.get("id") is None:
-            raise IndicoUnavailableError(
-                f"Indico returned an unexpected reply verifying a token at {self._user_url}"
-            )
+            msg = f"Indico returned an unexpected reply verifying a token at {self._user_url}"
+            raise IndicoUnavailableError(msg)
 
         access = AccessToken(
             token=token,

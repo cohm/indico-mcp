@@ -1,28 +1,32 @@
 import re
+from typing import Any
 
 import httpx
 import pytest
 import respx
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from indico_mcp import server
+from indico_mcp.client import IndicoClient, IndicoError
+from indico_mcp.config import InstanceConfig
 
 
 class FakeClient:
     """Stands in for IndicoClient; returns a canned export response."""
 
-    def __init__(self, response):
+    def __init__(self, response: dict[str, Any]) -> None:
         self.response = response
-        self.calls = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def export(self, resource, **params):
+    async def export(self, resource: str, **params: Any) -> dict[str, Any]:
         self.calls.append((resource, params))
         return self.response
 
 
-def use_fake(monkeypatch, response):
+def use_fake(monkeypatch: pytest.MonkeyPatch, response: dict[str, Any]) -> FakeClient:
     fake = FakeClient(response)
-    monkeypatch.setattr(server, "_client", lambda instance: fake)
+    monkeypatch.setattr(server, "_client", lambda _instance: fake)
     return fake
 
 
@@ -44,8 +48,12 @@ async def test_get_event_contributions_pagination(monkeypatch):
     page = await server.get_event_contributions(1, limit=2, offset=2)
     assert [c["id"] for c in page["items"]] == [2, 3]
     assert page["pagination"] == {
-        "total": 5, "returned": 2, "limit": 2, "offset": 2,
-        "has_more": True, "next_offset": 4,
+        "total": 5,
+        "returned": 2,
+        "limit": 2,
+        "offset": 2,
+        "has_more": True,
+        "next_offset": 4,
     }
 
     last = await server.get_event_contributions(1, limit=2, offset=4)
@@ -60,13 +68,30 @@ async def test_get_event_details_not_found(monkeypatch):
 
 
 async def test_get_category_contributions_annotates_event(monkeypatch):
-    fake = use_fake(monkeypatch, {"count": 1, "results": [
-        {"id": "7", "title": "Seminar", "startDate": "2026-01-02",
-         "contributions": [{"id": 1, "title": "Talk"}]},
-    ]})
+    fake = use_fake(
+        monkeypatch,
+        {
+            "count": 1,
+            "results": [
+                {
+                    "id": "7",
+                    "title": "Seminar",
+                    "startDate": "2026-01-02",
+                    "contributions": [{"id": 1, "title": "Talk"}],
+                },
+            ],
+        },
+    )
     result = await server.get_category_contributions(5, limit=9999)
-    assert result == [{"id": 1, "title": "Talk", "event_id": "7",
-                       "event_title": "Seminar", "event_start": "2026-01-02"}]
+    assert result == [
+        {
+            "id": 1,
+            "title": "Talk",
+            "event_id": "7",
+            "event_title": "Seminar",
+            "event_start": "2026-01-02",
+        }
+    ]
     resource, params = fake.calls[0]
     assert resource == "categ/5"
     assert params["detail"] == "contributions"
@@ -121,10 +146,396 @@ async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     monkeypatch.setenv("INDICO_TOKEN", "indp_mine")
     url = "https://indico.example/event/1/attachments/2/3/slides.pdf"
-    route = respx.get(url).mock(return_value=httpx.Response(
-        200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}))
+    route = respx.get(url).mock(
+        return_value=httpx.Response(
+            200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}
+        )
+    )
     server.set_read_only(True)
     async with Client(server.app) as c:
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert result.structured_content["content_included"] is True
     assert route.calls.last.request.headers["Authorization"] == "Bearer indp_mine"
+
+
+@respx.mock
+async def test_stdio_refused_token_hint_names_indico_token(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(
+        return_value=httpx.Response(
+            400, json={"error": "invalid_token", "error_description": "revoked"}
+        )
+    )
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError) as exc:
+            await c.call_tool("get_event_details", {"event_id": 1})
+    message = str(exc.value)
+    assert "invalid_token" in message
+    assert "INDICO_TOKEN" in message
+    assert "https://indico.example/user/tokens/" in message
+
+
+@respx.mock
+async def test_stdio_refused_token_hint_names_the_instance_token_variable(monkeypatch):
+    monkeypatch.setenv("INDICO_INSTANCES", "cern")
+    monkeypatch.setenv("INDICO_CERN_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_CERN_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(
+        return_value=httpx.Response(401)
+    )
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="INDICO_CERN_TOKEN"):
+            await c.call_tool("get_event_details", {"event_id": 1})
+
+
+@respx.mock
+async def test_stdio_refused_token_hint_for_an_instance_named_default(monkeypatch):
+    # A named instance reads INDICO_<NAME>_TOKEN even when its name is "default".
+    monkeypatch.setenv("INDICO_INSTANCES", "default")
+    monkeypatch.setenv("INDICO_DEFAULT_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_DEFAULT_TOKEN", "indp_revoked")
+    respx.get("https://indico.example/export/event/1.json").mock(
+        return_value=httpx.Response(401)
+    )
+    async with Client(server.app) as c:
+        with pytest.raises(ToolError, match="INDICO_DEFAULT_TOKEN"):
+            await c.call_tool("get_event_details", {"event_id": 1})
+
+
+# --- endpoints that must work on indico.cern.ch (Indico 3.3) -----------------
+
+BASE = "https://indico.example"
+
+
+@pytest.fixture
+async def http_client(monkeypatch):
+    """A real IndicoClient (requests intercepted by respx) used by the tools."""
+    client = IndicoClient(InstanceConfig(name="default", base_url=BASE, token=None))
+    monkeypatch.setattr(server, "_client", lambda _instance: client)
+    yield client
+    await client.aclose()
+
+
+def export_result(results: list[dict[str, Any]]) -> httpx.Response:
+    return httpx.Response(200, json={"count": len(results), "results": results})
+
+
+def raw_event(event_id: int | str, title: str, category_id: int) -> dict[str, Any]:
+    return {
+        "id": str(event_id),
+        "title": title,
+        "categoryId": category_id,
+        "category": f"Category {category_id}",
+        "startDate": {"date": "2024-07-17", "time": "09:00:00", "tz": "UTC"},
+    }
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_uses_title_search_then_event_export():
+    search = respx.get(f"{BASE}/export/event/search/ICHEP%202024.json").mock(
+        return_value=export_result(
+            [
+                {"id": 2, "title": "ICHEP 2024"},
+                {"id": 1, "title": "ICHEP 2024 satellite"},
+            ]
+        )
+    )
+    # The export API returns events in its own order; the title-search order is kept.
+    details = respx.get(f"{BASE}/export/event/2-1.json").mock(
+        return_value=export_result(
+            [raw_event(1, "ICHEP 2024 satellite", 7), raw_event(2, "ICHEP 2024", 6725)]
+        )
+    )
+
+    result = await server.find_events_by_title("ICHEP 2024", limit=5)
+
+    assert [(e["id"], e["category_id"]) for e in result["items"]] == [
+        ("2", 6725),
+        ("1", 7),
+    ]
+    assert result["truncated"] is False
+    assert result["note"] is None
+    assert dict(search.calls.last.request.url.params) == {
+        "limit": "5",
+        "order": "start",
+        "descending": "yes",
+    }
+    assert dict(details.calls.last.request.url.params) == {}
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_applies_dates_via_event_export():
+    # The title search ignores from/to, so it fetches a wider batch and the
+    # event export (which honours from/to) drops events outside the range.
+    search = respx.get(f"{BASE}/export/event/search/ICHEP.json").mock(
+        return_value=export_result(
+            [{"id": 3, "title": "ICHEP"}, {"id": 2, "title": "ICHEP"}]
+        )
+    )
+    details = respx.get(f"{BASE}/export/event/3-2.json").mock(
+        return_value=export_result([raw_event(2, "ICHEP", 6725)])
+    )
+
+    result = await server.find_events_by_title(
+        "ICHEP",
+        from_date="2024-01-01",
+        to_date="2024-12-31",
+        limit=1,
+    )
+
+    assert [e["id"] for e in result["items"]] == ["2"]
+    assert result["truncated"] is False
+    assert search.calls.last.request.url.params["limit"] == "100"
+    assert dict(details.calls.last.request.url.params) == {
+        "from": "2024-01-01",
+        "to": "2024-12-31",
+    }
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_no_matches():
+    respx.get(f"{BASE}/export/event/search/nothing.json").mock(
+        return_value=export_result([])
+    )
+    assert (await server.find_events_by_title("nothing"))["items"] == []
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_uses_search_api_pages():
+    def search_page(request):
+        page = request.url.params.get("page")
+        hits = {
+            "1": [{"event_id": 11}, {"event_id": 12}],
+            "2": [{"event_id": 13}, {"event_id": 14}],
+        }
+        return httpx.Response(200, json={"pages": 2, "total": 4, "results": hits[page]})
+
+    search = respx.get(f"{BASE}/search/api/search").mock(side_effect=search_page)
+    details = respx.get(f"{BASE}/export/event/11-12-13.json").mock(
+        return_value=export_result(
+            [raw_event(13, "C", 3), raw_event(11, "A", 1), raw_event(12, "B", 2)]
+        )
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=3)
+
+    assert [e["id"] for e in result["items"]] == ["11", "12", "13"]
+    assert result["truncated"] is False
+    assert [dict(c.request.url.params) for c in search.calls] == [
+        {"q": "higgs", "type": "event", "page": "1"},
+        {"q": "higgs", "type": "event", "page": "2"},
+    ]
+    assert details.called
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [403, 404, 405])
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_falls_back_to_title_search(status):
+    # 404/405: no search API on this instance; 403: the token lacks the
+    # read:everything scope (e.g. a Classic API-only token).
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
+    legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result([raw_event(5, "Higgs", 1)])
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=2)
+
+    assert [e["id"] for e in result["items"]] == ["5"]
+    assert legacy.calls.last.request.url.params["limit"] == "2"
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_other_errors_are_raised(status):
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
+    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+        await server.search_events_by_keyword("higgs")
+    # Assert on the status, not the client's wording of the message.
+    assert isinstance(exc.value.__cause__, IndicoError)
+    assert exc.value.__cause__.status_code == status
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_uses_category_info_endpoint():
+    respx.get(f"{BASE}/category/6725/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "category": {
+                    "id": 6725,
+                    "title": "Conferences",
+                    "parent_path": [
+                        {"id": 0, "title": "Home"},
+                        {"id": 6741, "title": "Conferences, Workshops and Events"},
+                    ],
+                },
+                "subcategories": [{"id": 1, "title": "Sub", "deep_event_count": 3}],
+                "success": True,
+            },
+        )
+    )
+
+    assert await server.list_category_info(6725) == {
+        "id": 6725,
+        "title": "Conferences",
+        "parent_id": 6741,
+        "subcategories": [{"id": 1, "title": "Sub"}],
+    }
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_falls_back_to_export_on_405():
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(return_value=export_result([]))
+
+    info = await server.list_category_info(6725)
+
+    assert info["id"] == 6725
+    assert "not available" in info["note"]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_missing_category_is_an_error():
+    # On Indico 3.3 the route exists, so a 404 means the category does not.
+    respx.get(f"{BASE}/category/99999999/info").mock(return_value=httpx.Response(404))
+    with pytest.raises(
+        ValueError, match="Category 99999999 not found; use search_categories"
+    ):
+        await server.list_category_info(99999999)
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_refusal_is_an_error():
+    # The export fallback would report a protected category as empty.
+    respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(403))
+    with pytest.raises(
+        ValueError, match="Category 6733 is protected or the token lacks access"
+    ):
+        await server.list_category_info(6733)
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_login_page_is_an_error():
+    # A protected category redirects anonymous users to the login page; the
+    # export fallback would hide that, so it is surfaced instead.
+    respx.get(f"{BASE}/category/6733/info").mock(
+        return_value=httpx.Response(
+            200,
+            text="<html>login</html>",
+            headers={"content-type": "text/html"},
+        )
+    )
+    with pytest.raises(ValueError, match="HTML"):
+        await server.list_category_info(6733)
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_refused_twice_is_an_error():
+    # A refusal on both endpoints must not come back as an empty result.
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(403))
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=httpx.Response(403)
+    )
+    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+        await server.search_events_by_keyword("higgs")
+    assert isinstance(exc.value.__cause__, IndicoError)
+    assert exc.value.__cause__.status_code == 403
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_find_events_by_title_announces_full_date_window():
+    # 100 title matches fill the window, so older matches in range may be missing.
+    respx.get(f"{BASE}/export/event/search/meeting.json").mock(
+        return_value=export_result(
+            [{"id": i, "title": "meeting"} for i in range(100, 0, -1)]
+        )
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(1, "meeting", 1)])
+    )
+
+    result = await server.find_events_by_title(
+        "meeting", from_date="2010-01-01", to_date="2010-12-31"
+    )
+
+    assert [e["id"] for e in result["items"]] == ["1"]
+    assert result["truncated"] is True
+    assert "100 most recent" in result["note"]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_page_cap():
+    # Pages here hold a single hit and the server claims 1000 pages; paging stops
+    # at the hard cap and says so.
+    search = respx.get(f"{BASE}/search/api/search").mock(
+        side_effect=lambda request: httpx.Response(
+            200,
+            json={
+                "pages": 1000,
+                "results": [{"event_id": int(request.url.params["page"])}],
+            },
+        )
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(i, "E", 1) for i in range(1, 11)])
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=50)
+
+    assert search.call_count == server._MAX_SEARCH_PAGES
+    assert len(result["items"]) == server._MAX_SEARCH_PAGES
+    assert result["truncated"] is True
+    assert "search pages" in result["note"]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_pages_needed_for_limit():
+    # With 10 hits per page, limit=15 needs ceil(15 / 10) = 2 pages.
+    search = respx.get(f"{BASE}/search/api/search").mock(
+        side_effect=lambda _request: httpx.Response(
+            200,
+            json={"pages": 50, "results": [{"event_id": 1}] * 10},
+        )
+    )
+    respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
+        return_value=export_result([raw_event(1, "E", 1)])
+    )
+
+    await server.search_events_by_keyword("higgs", limit=15)
+
+    assert search.call_count == 2
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_empty_pages_stop_at_cap():
+    search = respx.get(f"{BASE}/search/api/search").mock(
+        return_value=httpx.Response(200, json={"pages": 1000, "results": []})
+    )
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result([])
+    )
+
+    result = await server.search_events_by_keyword("higgs")
+
+    assert search.call_count == server._MAX_SEARCH_PAGES
+    assert result["items"] == []

@@ -1,0 +1,45 @@
+github_url = "https://github.com/cohm/indico-mcp"
+
+[version]
+current = "0.0.0"
+
+# Example of a semver regexp.
+# Make sure this matches current_version before
+# using tbump
+regex = '''
+  (?P<major>\d+)
+  \.
+  (?P<minor>\d+)
+  \.
+  (?P<patch>\d+)
+  (rc
+    (?P<candidate>\d+)
+  )?
+  '''
+
+[git]
+# The current version will get updated when tbump is run
+message_template = "Bump version: 0.0.0 → {new_version}"
+tag_template = "v{new_version}"
+
+# For each file to patch, add a [[file]] config
+# section containing the path of the file, relative to the
+# tbump.toml location.
+[[file]]
+src = "tbump.toml"
+# Restrict search to make it explicit why tbump.toml
+# is even included as a file to bump, as it will get
+# its version.current attribute bumped anyway.
+search = "Bump version: {current_version} → "
+
+# Helm chart: not added yet. When charts/indico-mcp lands, add [[file]]
+# entries here for its Chart.yaml `appVersion: "{current_version}"` and
+# `version: {current_version}`, so the chart's version moves in lockstep with
+# the package (Flux only repackages a chart when Chart.yaml's `version`
+# changes).
+
+[[field]]
+# the name of the field
+name = "candidate"
+# the default value to use, if there is no match
+default = ""
