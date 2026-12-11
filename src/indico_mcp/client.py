@@ -53,11 +53,15 @@ _RETRYABLE_ERRORS = (
 # Gateway answers in front of Indico while it restarts or is overloaded.
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 
-# A read retried after a failed connect waits at most two connects, the pause
-# and one read timeout: 2 * 5 + 0.5 + 15 = 25.5 s, under the 30 s a gateway
-# such as the AF MCP broker allows a tool call by default. The read timeout
-# bounds each wait for data, not the whole response.
+# Each step of a request has its own timeout: 5 s for each connect step (TCP,
+# then TLS), 15 s for each wait for data. They bound single steps, not the
+# whole request: a slow trickle of data never trips the read timeout.
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# What does bound it: one read, its retry and the whole body included, gets at
+# most this long. With the 5 s concurrency slot wait before it (limits.py) a
+# call that makes one read stays under the 30 s a gateway such as the AF MCP
+# broker allows a tool call by default.
+_READ_BUDGET_SECONDS = 20.0
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
@@ -338,26 +342,49 @@ class IndicoClient:
             raise IndicoError(msg, status, category="insufficient_scope")
 
     async def _read(self, url: str, params: dict[str, _ParamValue]) -> httpx.Response:
-        """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3)."""
+        """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3).
+
+        The whole read, retry and body included, is bounded by
+        _READ_BUDGET_SECONDS.
+        """
+        try:
+            async with asyncio.timeout(_READ_BUDGET_SECONDS):
+                return await self._read_with_retry(url, params)
+        except TimeoutError:
+            msg = (
+                f"Indico at {self._base_url} did not answer within "
+                f"{_READ_BUDGET_SECONDS:g} s. {_TRANSIENT}"
+            )
+            raise IndicoError(msg, category="upstream_unavailable") from None
+
+    async def _read_with_retry(
+        self, url: str, params: dict[str, _ParamValue]
+    ) -> httpx.Response:
         clean_params = {k: v for k, v in params.items() if v is not None}
-        resp: httpx.Response | None = None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         for attempt in range(2):
-            if attempt:
-                await asyncio.sleep(_RETRY_DELAY_SECONDS)
             try:
                 resp = await self._http.get(
                     url, params=clean_params, headers=self._auth_headers()
                 )
-            except _RETRYABLE_ERRORS as exc:
-                if attempt:
-                    raise _network_error(exc, f"reaching {self._base_url}") from exc
-                continue
             except httpx.RequestError as exc:
-                raise _network_error(exc, f"reaching {self._base_url}") from exc
-            if resp.status_code not in _RETRYABLE_STATUSES:
+                if attempt or not isinstance(exc, _RETRYABLE_ERRORS):
+                    raise _network_error(exc, f"reaching {self._base_url}") from exc
+                failure: httpx.RequestError | httpx.Response = exc
+            else:
+                if attempt or resp.status_code not in _RETRYABLE_STATUSES:
+                    return resp
+                failure = resp
+            # A second attempt needs at least a connect and the pause; with
+            # less budget left, report the first failure rather than be cut off.
+            left = _READ_BUDGET_SECONDS - (loop.time() - started)
+            if left < (_TIMEOUT.connect or 0) + _RETRY_DELAY_SECONDS:
                 break
-        assert resp is not None  # the second attempt returns or raises
-        return resp
+            await asyncio.sleep(_RETRY_DELAY_SECONDS)
+        if isinstance(failure, httpx.Response):
+            return failure
+        raise _network_error(failure, f"reaching {self._base_url}") from failure
 
     async def export(self, resource: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /export/{resource}.json.

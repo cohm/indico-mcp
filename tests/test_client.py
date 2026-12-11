@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 
 import httpx
@@ -5,12 +6,13 @@ import pytest
 import respx
 
 from indico_mcp.client import (
-    _RETRY_DELAY_SECONDS,
+    _READ_BUDGET_SECONDS,
     FileTooLargeError,
     IndicoClient,
     IndicoError,
 )
 from indico_mcp.config import InstanceConfig
+from indico_mcp.limits import WAIT_SECONDS
 
 BASE = "https://indico.example"
 
@@ -814,15 +816,60 @@ async def test_a_booking_is_never_retried(client, first, monkeypatch):
     assert route.call_count == 1
 
 
-def test_a_retried_read_fits_under_a_gateway_tool_timeout(client):
-    # One read with its retry, worst case: a connect timeout, the pause, then
-    # a second connect and a full read timeout. That must stay under the 30 s
-    # a gateway such as the AF MCP broker gives a tool call by default.
-    timeout = client._http.timeout
-    assert timeout.connect is not None
-    assert timeout.read is not None
-    worst = 2 * timeout.connect + _RETRY_DELAY_SECONDS + timeout.read
-    assert worst < 30
+def _short_read_budget(monkeypatch, budget: float) -> None:
+    # One overall budget per read; a retry needs a connect timeout plus the
+    # pause left in it.
+    monkeypatch.setattr("indico_mcp.client._READ_BUDGET_SECONDS", budget)
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr("indico_mcp.client._TIMEOUT", httpx.Timeout(15.0, connect=0.5))
+
+
+def test_a_read_and_its_slot_wait_fit_under_a_gateway_tool_timeout():
+    # The slot wait comes first, then the read with any retry; together they
+    # stay under the 30 s the AF MCP broker gives a tool call by default.
+    assert WAIT_SECONDS + _READ_BUDGET_SECONDS < 30
+
+
+@respx.mock
+async def test_a_late_gateway_error_is_not_retried(client, monkeypatch):
+    # A 503 that arrives after most of the budget leaves no time for a second
+    # attempt, so the first failure is reported instead.
+    _short_read_budget(monkeypatch, 1.0)
+
+    async def late_503(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)
+        return httpx.Response(503)
+
+    route = respx.get(f"{BASE}/export/event/1.json").mock(side_effect=late_503)
+    with pytest.raises(IndicoError) as exc:
+        await asyncio.wait_for(client.export("event/1"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert route.call_count == 1
+
+
+class TricklingStream(httpx.AsyncByteStream):
+    """A body that sends a byte every 50 ms and never ends."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"x"
+
+
+@respx.mock
+async def test_a_trickling_answer_is_cut_off_at_the_read_budget(client, monkeypatch):
+    # Each chunk arrives well within the per-read timeout, so only the overall
+    # budget stops it.
+    _short_read_budget(monkeypatch, 0.5)
+    respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(200, stream=TricklingStream())
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(IndicoError, match="retry") as exc:
+        await asyncio.wait_for(client.export("event/1"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert loop.time() - started < 1.5
 
 
 async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
