@@ -42,6 +42,8 @@ from indico_mcp.models import (
         ),
         ({"date": "2026-01-02", "time": "09:30:00"}, "2026-01-02T09:30:00"),
         ({"date": "2026-01-02"}, "2026-01-02"),
+        # A malformed time from a third-party Indico is passed on as it came.
+        ({"date": "2026-01-02", "time": "25:99", "tz": "UTC"}, "2026-01-02T25:99"),
         ({}, None),
     ],
 )
@@ -275,7 +277,9 @@ def test_result_models_refuse_unknown_fields():
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected"), [("1502", 1502), (7, 7), ("s5t3", "s5t3")]
+    ("raw", "expected"),
+    # A non-ASCII digit such as "²" is not a number to int(), so it stays a string.
+    [("1502", 1502), (7, 7), ("s5t3", "s5t3"), ("²", "²")],
 )
 def test_contribution_ids_are_numbers_unless_legacy_strings(raw, expected):
     assert Contribution.model_validate({"id": raw}).id == expected
