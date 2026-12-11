@@ -270,7 +270,9 @@ Items: `id`, `title`, `sampled_event_count`. No paging.
 
 Returns a category's title, parent ID and direct subcategories, from Indico's
 `/category/<id>/info` web endpoint, falling back to the export API where that
-endpoint answers 405.
+endpoint answers 405, or 403 `insufficient_scope` (a token without the
+`read:everything` scope, such as a Classic API token). Any other 403 is reported
+as a refusal.
 
 **Access:** read-only
 
@@ -282,7 +284,11 @@ endpoint answers 405.
 | `instance`    | string  | default |               |
 
 Output: `id`, `title`, `parent_id` (absent for the root), `subcategories` (each
-`id` and `title`), `event_count`, and a `note` when part of this is unavailable.
+`id` and `title`), and a `note` when part of this is unavailable. The export
+fallback gives only `event_count`, the events the token can see, including those
+in subcategories. It reads at most the first 100 events; when the category has
+more, `event_count` counts the visible ones among those and
+`event_count_is_lower_bound` is `true`.
 
 ```json
 // list_category_info(category_id=18452)

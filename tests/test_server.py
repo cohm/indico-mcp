@@ -493,6 +493,93 @@ async def test_list_category_info_falls_back_to_export_on_405():
     assert "not available" in (info.note or "")
 
 
+# Indico's answer when a token lacks a route's scope, e.g. a Classic API-only
+# token on a display route that needs read:everything.
+INSUFFICIENT_SCOPE_403 = {
+    "error": "insufficient_scope",
+    "error_description": "The request requires higher privileges than provided "
+    "by the access token.",
+}
+
+
+def category_export(visible: int, past_cap: bool):
+    """Indico's category export: `visible` events among the first read, and
+    one more event past the cap when `past_cap`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("offset"):
+            return export_result([raw_event(999, "E", 6725)] if past_cap else [])
+        return export_result([raw_event(i, "E", 6725) for i in range(visible)])
+
+    return answer
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_falls_back_to_export_on_insufficient_scope():
+    respx.get(f"{BASE}/category/6725/info").mock(
+        return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
+    )
+    export = respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(3, past_cap=False)
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert (info.id, info.event_count, info.event_count_is_lower_bound) == (
+        6725,
+        3,
+        None,
+    )
+    assert "read:everything" in (info.note or "")
+    # Indico reads limit=0 as no events and no limit as all of them, so both
+    # reads are capped, in one order so they do not overlap.
+    cap = str(server._CATEGORY_COUNT_CAP)
+    assert [dict(c.request.url.params) for c in export.calls] == [
+        {"limit": cap, "order": "id"},
+        {"limit": "1", "offset": cap, "order": "id"},
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_fallback_count_past_the_cap_is_a_lower_bound():
+    # Indico applies the limit before dropping hidden events, so the first read
+    # can count fewer than the cap although the category holds more.
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=True)
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert (info.event_count, info.event_count_is_lower_bound) == (89, True)
+    assert "lower bound" in (info.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_access_denied_page_is_an_error():
+    # Indico's JSON error body for a plain refusal: no OAuth error, so no fallback.
+    respx.get(f"{BASE}/category/6733/info").mock(
+        return_value=httpx.Response(
+            403,
+            json={
+                "error": {
+                    "title": "Access Denied",
+                    "message": "You are not authorized to access this category.",
+                    "error_uuid": None,
+                }
+            },
+        )
+    )
+    with pytest.raises(
+        ToolError, match="Category 6733 is protected or the token lacks access"
+    ):
+        await server.list_category_info(6733)
+    assert len(respx.calls) == 1
+
+
 @respx.mock
 @pytest.mark.usefixtures("http_client")
 async def test_list_category_info_missing_category_is_an_error():

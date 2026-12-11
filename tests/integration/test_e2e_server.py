@@ -15,6 +15,8 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from indico_mcp import server
+from indico_mcp.client import IndicoClient
+from indico_mcp.config import InstanceConfig
 
 # Read at import time: the autouse clean_indico_env fixture removes INDICO_*
 # variables before each test runs.
@@ -34,6 +36,16 @@ async def mcp(monkeypatch):
         monkeypatch.setenv("INDICO_TOKEN", E2E_TOKEN)
     async with Client(server.app) as client:
         yield client
+
+
+@pytest.fixture
+async def indico():
+    """A real client for the instance, for the paths a public request cannot reach."""
+    client = IndicoClient(
+        InstanceConfig(name="default", base_url=E2E_URL, token=E2E_TOKEN)
+    )
+    yield client
+    await client.aclose()
 
 
 class TestFindEventsByTitleOnIndico:
@@ -102,6 +114,19 @@ class TestListCategoryInfoOnIndico:
     async def test_missing_category_is_an_error(self, mcp):
         with pytest.raises(ToolError, match="Category 99999999 not found"):
             await mcp.call_tool("list_category_info", {"category_id": 99999999})
+
+    async def test_category_export_limits_rows_before_access_checks(self, indico):
+        # What the export fallback relies on: limit=0 reads no events, and the
+        # limit applies before hidden events are dropped, so Conferences (with
+        # thousands of events, some protected) can count fewer than the cap and
+        # the one-event read past the cap finds more.
+        resource = f"categ/{CONFERENCES_CATEGORY_ID}"
+        cap = server._CATEGORY_COUNT_CAP
+        assert (await indico.export(resource, limit=0))["count"] == 0
+        first = await indico.export(resource, limit=cap, order="id")
+        past_cap = await indico.export(resource, limit=1, offset=cap, order="id")
+        assert 0 < first["count"] <= cap
+        assert past_cap["count"] == 1
 
 
 ISO_WITH_OFFSET = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")

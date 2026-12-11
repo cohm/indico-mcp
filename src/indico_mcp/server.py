@@ -622,6 +622,12 @@ _SEARCH_PAGE_SIZE = 10
 # Title matches considered by find_events_by_title when a date filter is given.
 _DATE_FILTER_WINDOW = 100
 
+# Events list_category_info's export fallback reads to count a category's
+# events. Indico's category export applies limit in SQL (limit=0 reads no
+# events at all, no limit reads every one), before it drops the events the
+# token cannot see.
+_CATEGORY_COUNT_CAP = 100
+
 # Recent events browse_category reads to find a category's subcategories.
 _BROWSE_SAMPLE = 200
 
@@ -1668,9 +1674,13 @@ async def list_category_info(
     Get metadata about an Indico category: name, parent ID, and subcategory IDs.
 
     Useful for navigating the category hierarchy to find the right category_id
-    before using search_category_events.
+    before using search_category_events. Where the info endpoint is missing or
+    the token lacks the read:everything scope, only an event count from the
+    export API is returned; it counts at most 100 events, and
+    event_count_is_lower_bound says when the category has more.
     """
     client = _client(instance)
+    scope_refused = False
 
     # Try the category info endpoint first (returns richer category data)
     try:
@@ -1694,29 +1704,51 @@ async def list_category_info(
         if e.status_code == 404:
             msg = f"Category {category_id} not found; use search_categories to find the ID."
             raise _tool_error(e, msg) from e
-        if e.status_code == 403:
+        # A token without the read:everything scope (e.g. a Classic API-only
+        # token) is refused here whatever the category, but the export answers it.
+        scope_refused = e.category == "insufficient_scope"
+        if e.status_code == 403 and not scope_refused:
             msg = (
                 f"Category {category_id} is protected or the token lacks access "
                 "(category info needs a token with the read:everything scope)."
             )
             raise _tool_error(e, msg) from e
-        if e.status_code != 405:
+        if e.status_code != 405 and not scope_refused:
             raise _tool_error(e) from e
         # 405: category info endpoint not available on this instance, fall through to export
 
-    # Fallback: infer from a minimal export call
+    # Fallback: count from a capped export read. The limit applies before
+    # Indico drops hidden events, so a short count does not mean the category
+    # ends there; a one-event read past the cap tells whether it holds more.
+    # order=id keeps the two reads from overlapping.
     try:
-        data = await client.export(f"categ/{category_id}", limit=0)
+        resource = f"categ/{category_id}"
+        data = await client.export(resource, limit=_CATEGORY_COUNT_CAP, order="id")
+        past_cap = await client.export(
+            resource, limit=1, offset=_CATEGORY_COUNT_CAP, order="id"
+        )
     except IndicoError as e:
         raise _tool_error(e) from e
 
+    capped = past_cap.get("count", 0) > 0
+    if scope_refused:
+        why = (
+            "Full category metadata needs a token with the read:everything scope; "
+            "event_count counts only the events this token can see."
+        )
+    else:
+        why = "Full category metadata not available on this instance."
+    counted = (
+        f" Only the first {_CATEGORY_COUNT_CAP} events were read and the category "
+        "has more, so event_count is a lower bound."
+        if capped
+        else ""
+    )
     return CategoryInfo(
         id=category_id,
         event_count=data.get("count", 0),
-        note=(
-            "Full category metadata not available on this instance. "
-            "Use search_category_events to list events."
-        ),
+        event_count_is_lower_bound=True if capped else None,
+        note=f"{why}{counted} Use search_category_events to list events.",
     )
 
 
