@@ -239,7 +239,28 @@ async def test_download_reads_only_the_start_of_a_large_error_body(client):
     with pytest.raises(IndicoError, match="HTTP 500") as exc:
         await client.download(f"{BASE}/f", max_size=10)
     assert exc.value.status_code == 500
-    assert body.read <= 64  # 64 KiB of 1 KiB chunks
+    assert body.read <= 256  # 256 KiB of 1 KiB chunks
+
+
+@respx.mock
+async def test_download_finds_an_oauth_error_near_the_end_of_a_large_page(client):
+    # indico.cern.ch's export error page is ~95 KB, with "OAuth error: ..."
+    # at ~92 KB: the bounded read must still reach it.
+    padding = "<p>" + "x" * 92_000 + "</p>"
+    html = (
+        f"<html><body>{padding}<p>OAuth error: invalid_token: "
+        f"The access token provided is expired</p>{'y' * 2_500}</body></html>"
+    )
+    assert 94_000 < len(html) < 96_000
+    respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(
+            400, text=html, headers={"content-type": "text/html; charset=utf-8"}
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.download(f"{BASE}/export/event/1.json")
+    assert exc.value.category == "token_rejected"
+    assert "expired" in str(exc.value)
 
 
 @respx.mock

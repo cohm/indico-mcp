@@ -27,8 +27,10 @@ from .errors import ErrorCategory
 _ParamValue = str | int | float | bool | None
 
 # How much of a download's error body is read: enough for Indico's OAuth error
-# page or JSON error, while a large error body stays unread.
-_MAX_ERROR_BODY = 64 * 1024
+# page or JSON error, while a large error body stays unread. The HTML page puts
+# "OAuth error: ..." near its end; on indico.cern.ch the page is ~95 KB with
+# the message at ~92 KB.
+_MAX_ERROR_BODY = 256 * 1024
 
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
@@ -391,7 +393,7 @@ class IndicoClient:
         """Raise the IndicoError for a streamed download's error response.
 
         The error helper looks in the body for Indico's OAuth error, which sits
-        near the top of the page, so only the first _MAX_ERROR_BODY bytes are
+        within the first _MAX_ERROR_BODY bytes of the page, so only those are
         read: a huge error body is never held whole.
         """
         head = bytearray()
