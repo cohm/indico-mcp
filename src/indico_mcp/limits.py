@@ -15,9 +15,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware, MiddlewareContext
+
+from .errors import IndicoToolError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -98,7 +99,7 @@ class CallerConcurrencyLimit(Middleware):
             async with asyncio.timeout(self._wait):
                 await semaphore.acquire()
         except TimeoutError:
-            raise ToolError(refusal) from None
+            raise IndicoToolError(refusal, category="rate_limited") from None
 
     async def on_call_tool(
         self,

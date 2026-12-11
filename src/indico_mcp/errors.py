@@ -40,7 +40,7 @@ ErrorCategory = Literal[
 class IndicoToolError(ToolError):
     """A tool failure with a stable category, rendered as ``[category] message``."""
 
-    def __init__(self, category: ErrorCategory, message: str) -> None:
+    def __init__(self, message: str, *, category: ErrorCategory) -> None:
         """Prefix ``message`` with ``category`` for the caller."""
         # A tool error is an expected outcome the caller can act on, not a
         # server fault, so fastmcp logs it as a warning without a traceback.

@@ -44,6 +44,7 @@ async def test_a_callers_excess_call_is_refused_with_a_retry_hint():
     release.set()
 
     assert second.is_error
+    assert second.content[0].text.startswith("[rate_limited] ")
     assert "retry" in second.content[0].text
     assert not (await first).is_error
 
@@ -95,6 +96,7 @@ async def test_the_server_wide_cap_refuses_past_it():
     release.set()
 
     assert second.is_error
+    assert second.content[0].text.startswith("[rate_limited] ")
     assert "retry" in second.content[0].text
     assert not (await first).is_error
 

@@ -72,6 +72,7 @@ from starlette.responses import PlainTextResponse
 from .auth import IndicoTokenVerifier
 from .client import FileTooLargeError, IndicoClient, IndicoError
 from .config import Config, InstanceConfig
+from .errors import ErrorCategory, IndicoToolError
 from .limits import CallerConcurrencyLimit
 from .models import (
     Attachment,
@@ -497,6 +498,37 @@ def _client(instance: str | None) -> IndicoClient:
     return _clients[cfg.name]
 
 
+# Next steps for an Indico error whose message names none of its own (AF guide
+# E2). The tools named here are offered in every mode.
+_NEXT_STEPS: dict[ErrorCategory, str] = {
+    "not_found": (
+        "Check the ID or name: search_categories, find_events_by_title and "
+        "search_category_events look IDs up."
+    ),
+}
+
+
+def _tool_error(exc: IndicoError, message: str | None = None) -> IndicoToolError:
+    """Return the tool error for a failed Indico request, keeping its category.
+
+    ``message`` replaces the client's text when the tool can say more.
+    """
+    text = message or str(exc)
+    if message is None and (step := _NEXT_STEPS.get(exc.category)):
+        text = f"{text} {step}"
+    return IndicoToolError(text, category=exc.category)
+
+
+def _event_not_found(event_id: int) -> IndicoToolError:
+    # The export API answers an event that does not exist, and one the token
+    # cannot see, alike: with no results.
+    msg = (
+        f"Event {event_id} not found or not accessible. Check the ID with "
+        "find_events_by_title or search_category_events."
+    )
+    return IndicoToolError(msg, category="not_found")
+
+
 def _instance_field() -> Any:
     return Field(
         default=None,
@@ -595,12 +627,14 @@ def _page(
     more: bool = False,
     note: str | None = None,
     skip_hint: str = "",
+    empty_hint: str = "",
 ) -> dict[str, Any]:
     """Return the ListResult fields for `window`, the records from `offset` on.
 
     The window is cut to what fits in MAX_RESULT_BYTES. `more` says records
     follow the window; `total`, when known, counts them all. Without a `note`,
-    a truncated page gets one saying how to continue.
+    a truncated page gets one saying how to continue, and an empty page one
+    saying what to try next: `empty_hint` (AF guide E2).
     """
     kept = _fit(window, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
     if window and kept == 0:
@@ -608,7 +642,9 @@ def _page(
             f"The record at offset {offset} alone is over the {MAX_RESULT_BYTES}-byte "
             f"result limit. {skip_hint}Pass offset={offset + 1} to skip it."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="too_large")
+    if not window and note is None:
+        note = _empty_note(what, offset, total, empty_hint)
     end = offset + kept
     cut = kept < len(window)
     has_more = cut or more or (total is not None and end < total)
@@ -627,6 +663,14 @@ def _page(
         "next_offset": end if has_more else None,
         "note": note,
     }
+
+
+def _empty_note(what: str, offset: int, total: int | None, hint: str) -> str:
+    """Say why a page is empty and what to try next."""
+    if offset:
+        there_are = f"; there are {total}" if total is not None else ""
+        return f"No {what} at offset {offset}{there_are}. Pass a smaller offset."
+    return f"No {what} found. {hint}".rstrip()
 
 
 def _iso(value: date_ | None) -> str | None:
@@ -694,7 +738,7 @@ async def search_categories(
     try:
         data = await client.get("category/search", q=query)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     categories = [
         Category(
@@ -710,16 +754,19 @@ async def search_categories(
     ]
     total = data.get("total_count")
     truncated = total is not None and total > len(categories)
-    return ListResult[Category](
-        items=categories,
-        total=total,
-        truncated=truncated,
-        note=(
+    note = None
+    if truncated:
+        note = (
             f"Showing {len(categories)} of {total} matching categories; "
             "use a more specific query to narrow them."
         )
-        if truncated
-        else None,
+    elif not categories:
+        note = (
+            f"No categories match '{query}'. Try a shorter query, or "
+            "find_events_by_title to find the category through one of its events."
+        )
+    return ListResult[Category](
+        items=categories, total=total, truncated=truncated, note=note
     )
 
 
@@ -776,7 +823,7 @@ async def find_events_by_title(
             client, event_ids, **{"from": _iso(from_date), "to": _iso(to_date)}
         )
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     shown = events[:limit]
     kept = _fit(shown, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
@@ -801,6 +848,14 @@ async def find_events_by_title(
         note = (
             f"Showing {kept} events (offset={offset}). "
             f"Pass offset={next_offset} to see more."
+        )
+    elif not items:
+        note = _empty_note(
+            "events",
+            offset,
+            None,
+            f"No title matches '{title}' in the date range. Try a shorter title "
+            "fragment, drop from_date/to_date, or use search_events_by_keyword.",
         )
     return ListResult[Event](
         items=items,
@@ -842,7 +897,7 @@ async def browse_category(
             descending="yes",
         )
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
 
@@ -931,7 +986,7 @@ async def get_category_contributions(
                 },
             )
         except IndicoError as e:
-            raise ValueError(str(e)) from e
+            raise _tool_error(e) from e
         events = extract_results(data)
         events_read += len(events)
         for event in events:
@@ -950,7 +1005,7 @@ async def get_category_contributions(
             "required for detail=contributions. Enable it under My Profile → Personal "
             "Tokens on the Indico instance."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="insufficient_scope")
 
     window = [
         CategoryContribution.model_validate(
@@ -967,6 +1022,8 @@ async def get_category_contributions(
         what="contributions",
         total=len(rows) if exhausted else None,
         more=len(rows) > offset + limit,
+        empty_hint="The category has no events in this date range: widen "
+        "from_date/to_date, or check category_id with search_categories.",
     )
     if not exhausted and len(rows) < wanted:
         # The batch cap stopped the scan: later events exist but no offset reaches them.
@@ -1023,7 +1080,7 @@ async def search_category_events(
     try:
         data = await client.export(f"categ/{category_id}", **params)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     more = len(results) > limit
@@ -1035,6 +1092,8 @@ async def search_category_events(
             what="events",
             total=None if more else offset + len(window),
             more=more,
+            empty_hint="Widen from_date/to_date, drop keyword, or check "
+            "category_id with search_categories or browse_category.",
         )
     )
 
@@ -1077,12 +1136,11 @@ async def get_event_details(
     try:
         data = await client.export(f"event/{event_id}", detail="contributions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     if not results:
-        msg = f"Event {event_id} not found or not accessible."
-        raise ValueError(msg)
+        raise _event_not_found(event_id)
 
     raw_contribs = results[0].get("contributions", [])
     event = EventDetails.model_validate(
@@ -1094,7 +1152,7 @@ async def get_event_details(
             f"Event {event_id}'s own metadata is over the {MAX_RESULT_BYTES}-byte "
             "result limit; retry with include_notes=false."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="too_large")
     window = [
         Contribution.model_validate(
             normalize_contribution(
@@ -1147,12 +1205,11 @@ async def get_event_contributions(
     try:
         data = await client.export(f"event/{event_id}", detail="contributions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     if not results:
-        msg = f"Event {event_id} not found or not accessible."
-        raise ValueError(msg)
+        raise _event_not_found(event_id)
 
     raw_contribs = results[0].get("contributions", [])
     window = [
@@ -1170,6 +1227,8 @@ async def get_event_contributions(
             what="contributions",
             total=len(raw_contribs),
             skip_hint="Retry with include_notes=false and include_attachments=false, or ",
+            empty_hint="The event lists no contributions; get_event_details shows "
+            "its metadata.",
         )
     )
 
@@ -1209,12 +1268,11 @@ async def get_event_sessions(
     try:
         data = await client.export(f"event/{event_id}", detail="sessions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     if not results:
-        msg = f"Event {event_id} not found or not accessible."
-        raise ValueError(msg)
+        raise _event_not_found(event_id)
 
     raw_sessions = results[0].get("sessions", [])
     window = [
@@ -1229,7 +1287,14 @@ async def get_event_sessions(
         )
         for s in raw_sessions[offset : offset + limit]
     ]
-    fields = _page(window, offset, what="session blocks", total=len(raw_sessions))
+    fields = _page(
+        window,
+        offset,
+        what="session blocks",
+        total=len(raw_sessions),
+        empty_hint="The event has no sessions; get_event_contributions lists "
+        "its contributions.",
+    )
     if any(s.contributions_truncated for s in fields["items"]):
         fields["note"] = (
             (fields["note"] + " " if fields["note"] else "")
@@ -1308,14 +1373,14 @@ async def search_events_by_keyword(
             page += 1
     except IndicoError as e:
         if e.status_code not in _FALLBACK_STATUSES:
-            raise ValueError(str(e)) from e
+            raise _tool_error(e) from e
         # Search API not available on this instance or to this token, fall through to legacy
     event_ids = event_ids[skip:]
     if event_ids:
         try:
             events = await _export_events(client, event_ids[:limit])
         except IndicoError as e:
-            raise ValueError(str(e)) from e
+            raise _tool_error(e) from e
         note = None
         if hit_page_cap:
             note = (
@@ -1338,10 +1403,17 @@ async def search_events_by_keyword(
         )
         results = extract_results(data)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
     window = [Event.model_validate(normalize_event(r)) for r in results[:limit]]
     return ListResult[Event](
-        **_page(window, offset, what="events", more=len(results) > limit)
+        **_page(
+            window,
+            offset,
+            what="events",
+            more=len(results) > limit,
+            empty_hint="Try another keyword, or find_events_by_title with a "
+            "fragment of the event title.",
+        )
     )
 
 
@@ -1381,22 +1453,22 @@ async def list_category_info(
         # 403 is a refusal; the export fallback would report either as an empty category.
         if e.status_code == 404:
             msg = f"Category {category_id} not found; use search_categories to find the ID."
-            raise ValueError(msg) from e
+            raise _tool_error(e, msg) from e
         if e.status_code == 403:
             msg = (
                 f"Category {category_id} is protected or the token lacks access "
                 "(category info needs a token with the read:everything scope)."
             )
-            raise ValueError(msg) from e
+            raise _tool_error(e, msg) from e
         if e.status_code != 405:
-            raise ValueError(str(e)) from e
+            raise _tool_error(e) from e
         # 405: category info endpoint not available on this instance, fall through to export
 
     # Fallback: infer from a minimal export call
     try:
         data = await client.export(f"categ/{category_id}", limit=0)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     return CategoryInfo(
         id=category_id,
@@ -1437,12 +1509,11 @@ async def list_event_attachments(
     try:
         data = await client.export(f"event/{event_id}", detail="contributions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     if not results:
-        msg = f"Event {event_id} not found or not accessible."
-        raise ValueError(msg)
+        raise _event_not_found(event_id)
 
     event = results[0]
     attachments: list[dict[str, Any]] = []
@@ -1537,7 +1608,7 @@ async def download_attachment(
     try:
         result = await client.download(download_url)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     if save_to:
         dest = Path(save_to)
@@ -1615,7 +1686,7 @@ async def get_attachment_content(
             structured_content=meta.model_dump(mode="json"),
         )
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
     mime_type = _mime_type(result.content_type)
     meta = AttachmentContent(
         filename=result.filename,
@@ -1695,7 +1766,7 @@ async def list_room_locations(
         "No rooms cache found and no INDICO_*_ROOM_LOCATIONS configured. "
         "Run discover_rooms to build a catalogue, or set room locations in the env config."
     )
-    raise ValueError(msg)
+    raise IndicoToolError(msg, category="not_found")
 
 
 @app.tool(
@@ -1741,7 +1812,7 @@ async def discover_rooms(
             "INDICO_*_ROOM_LOCATIONS in the env config. Ask the user for the exact "
             "site names shown in the Indico room booking interface if unknown."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="invalid_argument")
 
     today = _local_today()
     from_dt = (today - timedelta(days=730)).isoformat() + "T00:00"
@@ -1810,11 +1881,14 @@ def _rooms_result(
     offset: int,
     *,
     scan_capped: bool = False,
+    empty_hint: str = "",
 ) -> ListResult[Room]:
     """Rooms sorted by name, one page of them in the listing envelope."""
     ranked = sorted(rooms, key=lambda r: r["full_name"])
     window = [Room.model_validate(r) for r in ranked[offset : offset + limit]]
-    fields = _page(window, offset, what="rooms", total=len(ranked))
+    fields = _page(
+        window, offset, what="rooms", total=len(ranked), empty_hint=empty_hint
+    )
     if scan_capped:
         fields["note"] = (
             (fields["note"] + " " if fields["note"] else "")
@@ -1885,7 +1959,13 @@ async def search_rooms(
         # through to the live API when no location was specified and the cache
         # returned nothing across all stored locations.
         if results or location:
-            return _rooms_result(results, limit, offset)
+            return _rooms_result(
+                results,
+                limit,
+                offset,
+                empty_hint="None of the cached rooms matches; try a shorter "
+                "name_filter, or another location.",
+            )
         # location=None and cache returned nothing — fall through to live API
 
     # Slow path: live API scan (requires location)
@@ -1896,12 +1976,12 @@ async def search_rooms(
                 "(e.g. search_rooms(location='AlbaNova')); list_room_locations shows "
                 "any configured for this server."
             )
-            raise ValueError(msg)
+            raise IndicoToolError(msg, category="invalid_argument")
         msg = (
             "No rooms cache found. Either run discover_rooms first, or provide "
             "a location name to search live (e.g. search_rooms(location='AlbaNova'))."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="invalid_argument")
 
     client = _client(instance)
 
@@ -1938,7 +2018,7 @@ async def search_rooms(
             **_span(from_dt, to_dt, limit=_MAX_RESERVATIONS_SCANNED),
         )
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     seen: dict[int, dict[str, Any]] = {}
     for raw in extract_results(data):
@@ -1963,7 +2043,7 @@ async def search_rooms(
         if name_filter:
             msg += f" matching '{name_filter}'"
         msg += ". The location may have no bookings in the past year, or the name may be wrong."
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="not_found")
 
     return _rooms_result(
         seen.values(), limit, offset, scan_capped=_history_capped(data)
@@ -2013,7 +2093,7 @@ async def find_available_rooms(
             f"from_time ({from_time:%H:%M}) must be earlier than "
             f"to_time ({to_time:%H:%M})."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="invalid_argument")
 
     from_dt = f"{date.isoformat()}T{from_time:%H:%M}"
     to_dt = f"{date.isoformat()}T{to_time:%H:%M}"
@@ -2046,7 +2126,7 @@ async def find_available_rooms(
             f"Could not fetch reservations for '{location}': {e}. "
             "Check the location name and that the token has the 'Classic API' scope."
         )
-        raise ValueError(msg) from e
+        raise _tool_error(e, msg) from e
 
     # Build room catalogue from broad history
     all_rooms: dict[int, dict[str, Any]] = {}
@@ -2079,11 +2159,12 @@ async def find_available_rooms(
             pass
 
     if not all_rooms:
-        raise ValueError(
+        msg = (
             f"No rooms found in location '{location}'"
             + (f" matching '{name_filter}'" if name_filter else "")
             + ". The location may be wrong, or no reservations exist in the past year."
         )
+        raise IndicoToolError(msg, category="not_found")
 
     # A room missing from a partly read window would be reported free.
     if _history_capped(window_data):
@@ -2092,7 +2173,7 @@ async def find_available_rooms(
             "overlap the window, so free rooms cannot be told apart; use a shorter "
             "time window or a name_filter."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="too_large")
 
     # Find rooms booked in the requested window
     booked_ids = {
@@ -2106,6 +2187,8 @@ async def find_available_rooms(
         limit,
         offset,
         scan_capped=_history_capped(broad_data),
+        empty_hint="Every known room is booked then; try another time window, "
+        "or drop name_filter.",
     )
 
 
@@ -2145,14 +2228,21 @@ async def get_room_reservations(
             ),
         )
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
 
     results = extract_results(data)
     window = [
         Reservation.model_validate(normalize_reservation(r)) for r in results[:limit]
     ]
     return ListResult[Reservation](
-        **_page(window, offset, what="reservations", more=len(results) > limit)
+        **_page(
+            window,
+            offset,
+            what="reservations",
+            more=len(results) > limit,
+            empty_hint="Widen from_dt/to_dt, or check the location name with "
+            "list_room_locations.",
+        )
     )
 
 
@@ -2240,13 +2330,13 @@ async def book_room(
     end = f"{to_dt:%Y-%m-%dT%H:%M}"
     if from_dt >= to_dt:
         msg = f"Booking start ({start}) must be before booking end ({end})."
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="invalid_argument")
     if from_dt.date() != to_dt.date():
         msg = (
             f"Start ({start}) and end ({end}) must be on the same day. "
             "Multi-day bookings must be created via the Indico web interface."
         )
-        raise ValueError(msg)
+        raise IndicoToolError(msg, category="invalid_argument")
 
     # Build the API payload first; the result's booking derives from it.
     api_params: dict[str, Any] = {
@@ -2269,7 +2359,7 @@ async def book_room(
     try:
         response = await client.post_form("roomBooking/bookRoom.json", **api_params)
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
     # Indico's HTTP API answers {"reservationID": ...}, inside its usual
     # {"results": ...} envelope.
     results = response.get("results")

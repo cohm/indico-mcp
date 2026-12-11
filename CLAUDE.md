@@ -44,6 +44,7 @@ src/indico_mcp/
   client.py   IndicoClient: export/api/get/post_form/download, one error helper
   auth.py     IndicoTokenVerifier and the outage-to-503 middleware (HTTP mode)
   config.py   Config/InstanceConfig from INDICO_* environment variables
+  errors.py   error categories and IndicoToolError ("[category] message")
   limits.py   CallerConcurrencyLimit: concurrent tool calls per caller and in all
   models.py   normalize_* helpers that flatten Indico's export JSON, and the
               pydantic result models every tool returns
@@ -69,8 +70,10 @@ the shared `ListResult[...]` envelope: take `limit`/`offset` with
 `_limit_field`/`_offset_field` and build the envelope with `_page(...)`, which
 cuts the page to `MAX_RESULT_BYTES` and writes the continuation note. Cap any
 upstream read too (`limit=` on the export), so no call fetches without bound.
-Tools get a client with `_client(instance)` and turn `IndicoError` into
-`ValueError` so the message reaches the caller:
+Tools get a client with `_client(instance)` and turn an `IndicoError` into a
+categorised tool error with `_tool_error(e)`; a failure the tool finds itself
+raises `IndicoToolError(msg, category=...)` (categories in `errors.py`). The
+caller sees `[category] message`, and the message says what to do next:
 
 ```python
 @app.tool(annotations=_reader("Get event details"))
@@ -83,7 +86,7 @@ async def get_event_details(
     try:
         data = await client.export(f"event/{event_id}", detail="contributions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
     ...
 ```
 

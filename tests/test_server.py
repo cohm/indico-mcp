@@ -79,7 +79,7 @@ async def test_get_event_contributions_offset_past_the_end_is_empty(monkeypatch)
 
 async def test_get_event_details_not_found(monkeypatch):
     use_fake(monkeypatch, {"results": []})
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(ToolError, match="not found"):
         await server.get_event_details(1)
 
 
@@ -122,7 +122,7 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
 
 async def test_get_category_contributions_explains_missing_scope(monkeypatch):
     use_fake(monkeypatch, {"count": 3, "results": [{"id": "7", "contributions": []}]})
-    with pytest.raises(ValueError, match="legacy_api"):
+    with pytest.raises(ToolError, match="legacy_api"):
         await server.get_category_contributions(5)
 
 
@@ -378,7 +378,7 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
 @pytest.mark.usefixtures("http_client")
 async def test_search_events_by_keyword_other_errors_are_raised(status):
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
-    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+    with pytest.raises(ToolError) as exc:
         await server.search_events_by_keyword("higgs")
     # Assert on the status, not the client's wording of the message.
     assert isinstance(exc.value.__cause__, IndicoError)
@@ -434,7 +434,7 @@ async def test_list_category_info_missing_category_is_an_error():
     # On Indico 3.3 the route exists, so a 404 means the category does not.
     respx.get(f"{BASE}/category/99999999/info").mock(return_value=httpx.Response(404))
     with pytest.raises(
-        ValueError, match="Category 99999999 not found; use search_categories"
+        ToolError, match="Category 99999999 not found; use search_categories"
     ):
         await server.list_category_info(99999999)
     assert len(respx.calls) == 1
@@ -446,7 +446,7 @@ async def test_list_category_info_refusal_is_an_error():
     # The export fallback would report a protected category as empty.
     respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(403))
     with pytest.raises(
-        ValueError, match="Category 6733 is protected or the token lacks access"
+        ToolError, match="Category 6733 is protected or the token lacks access"
     ):
         await server.list_category_info(6733)
     assert len(respx.calls) == 1
@@ -464,7 +464,7 @@ async def test_list_category_info_login_page_is_an_error():
             headers={"content-type": "text/html"},
         )
     )
-    with pytest.raises(ValueError, match="HTML"):
+    with pytest.raises(ToolError, match="HTML"):
         await server.list_category_info(6733)
 
 
@@ -476,7 +476,7 @@ async def test_search_events_by_keyword_refused_twice_is_an_error():
     respx.get(f"{BASE}/export/event/search/higgs.json").mock(
         return_value=httpx.Response(403)
     )
-    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+    with pytest.raises(ToolError) as exc:
         await server.search_events_by_keyword("higgs")
     assert isinstance(exc.value.__cause__, IndicoError)
     assert exc.value.__cause__.status_code == 403
