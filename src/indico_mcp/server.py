@@ -331,8 +331,9 @@ _INSTRUCTIONS_ROOMS_SEARCH = """- **Find a room by name** — call search_rooms 
 _INSTRUCTIONS_ROOMS_RESERVATIONS = """- **Browse existing reservations:** get_room_reservations
 """
 
-_INSTRUCTIONS_ROOMS_BOOK = """- **Book a room:** book_room — requires a token with the 'Classic API (read and write)'
-  scope. Bookings must start and end on the same day.
+_INSTRUCTIONS_ROOMS_BOOK = """- **Book a room:** book_room — requires a token with the 'Classic API (write only)'
+  scope (write:legacy_api) as well as 'Classic API (read only)' (read:legacy_api).
+  Bookings must start and end on the same day.
 """
 
 _INSTRUCTIONS_ROOMS_BOOKED_FOR = """  Some instances require the `booked_for` username to be provided explicitly.
@@ -851,7 +852,14 @@ async def whoami(
     )
 
 
-@app.tool(annotations=_reader("List Indico instances"))
+@app.tool(
+    annotations=ToolAnnotations(
+        title="List Indico instances",
+        read_only_hint=True,
+        # Reads only this server's configuration, never Indico.
+        open_world_hint=False,
+    )
+)
 async def list_instances() -> InstanceList:
     """
     List configured Indico instances and the default instance name.
@@ -1037,7 +1045,8 @@ async def browse_category(
     for event in results:
         cid = event.get("categoryId")
         ctitle = event.get("category")
-        if cid is None:
+        # An event directly in the category itself is no subcategory.
+        if cid is None or str(cid) == str(category_id):
             continue
         if cid not in seen:
             seen[cid] = {"id": cid, "title": ctitle, "sampled_event_count": 0}
@@ -1045,12 +1054,20 @@ async def browse_category(
 
     # Sort by most events first so the busiest subcategories appear at the top
     ranked = sorted(seen.values(), key=lambda x: -x["sampled_event_count"])
+    note = (
+        f"Counted from a sample of {len(results)} events; subcategories "
+        "without events in the sample are not listed. list_category_info lists "
+        "every direct subcategory."
+    )
+    if not ranked:
+        note += (
+            f" None of the sampled events is in a subcategory of {category_id}: "
+            "search_category_events lists the category's own events."
+        )
     return ListResult[SubcategorySample](
         items=[SubcategorySample.model_validate(c) for c in ranked],
         truncated=False,
-        note=f"Counted from a sample of {len(results)} events; subcategories "
-        "without events in the sample are not listed. list_category_info lists "
-        "every direct subcategory.",
+        note=note,
     )
 
 
@@ -1107,6 +1124,9 @@ async def get_category_contributions(
     # The export orders by start time only, so events starting together can
     # come back in a different order per request; skip any already read.
     seen_events: set[str] = set()
+    # Whether any event came with a contributions list, even an empty one: an
+    # export that withholds the detail leaves the key out altogether.
+    detail_given = False
     for _ in range(_MAX_CATEGORY_EVENT_BATCHES):
         try:
             data = await client.export(
@@ -1129,6 +1149,7 @@ async def get_category_contributions(
                 continue
             seen_events.add(str(event.get("id")))
             event_ctx = normalize_event_header(event)
+            detail_given = detail_given or "contributions" in event
             rows.extend((c, event_ctx) for c in event.get("contributions", []))
         if len(events) < _CATEGORY_EVENT_BATCH:
             exhausted = True
@@ -1141,7 +1162,7 @@ async def get_category_contributions(
             client, category_id, from_date, to_date, offset=events_read
         )
 
-    if not rows and events_read > 0:
+    if not rows and events_read > 0 and not detail_given:
         msg = (
             f"Category {category_id} has {events_read} events but no contributions were "
             "returned. The token most likely lacks the 'Classic API' (legacy_api) scope "
@@ -1174,6 +1195,12 @@ async def get_category_contributions(
                 "call; narrow the date range (from_date/to_date) to reach later events."
             )
             if capped
+            else (
+                f"The category's {events_read} events in this date range have no "
+                "contributions. get_event_details shows an event's own description "
+                "and notes."
+            )
+            if not rows and events_read > 0
             else None,
             empty_hint="The category has no events in this date range: widen "
             "from_date/to_date, or check category_id with search_categories.",
@@ -1928,7 +1955,8 @@ async def list_room_locations(
     instance_name = cfg.name
 
     cache = _load_rooms_cache(instance_name)
-    if cache:
+    # A catalogue without locations would hide the configured ones.
+    if cache and cache.get("locations"):
         updated_str = cache.get("updated", "")
         age_days: int | None = None
         if updated_str:
@@ -1955,11 +1983,14 @@ async def list_room_locations(
                 "Indico's room booking pages if you do not know it."
             ),
         )
-    msg = (
-        "No rooms cache found and no INDICO_*_ROOM_LOCATIONS configured. "
-        "Run discover_rooms to build a catalogue, or set room locations in the env config."
+    return RoomLocations(
+        locations=[],
+        next_step=(
+            "No rooms catalogue and no INDICO_*_ROOM_LOCATIONS configured. Run "
+            "discover_rooms with the site names shown in Indico's room booking "
+            "pages (ask the user if unknown), or set room locations in the env config."
+        ),
     )
-    raise IndicoToolError(msg, category="not_found")
 
 
 @app.tool(
@@ -2013,6 +2044,7 @@ async def discover_rooms(
 
     catalogue: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
+    first_failure: IndicoError | None = None
 
     for loc in scan_locations:
         try:
@@ -2022,6 +2054,7 @@ async def discover_rooms(
             )
         except IndicoError as e:
             errors.append(f"{loc}: {e}")
+            first_failure = first_failure or e
             continue
         if len(extract_results(data)) >= _MAX_RESERVATIONS_SCANNED:
             errors.append(
@@ -2040,6 +2073,12 @@ async def discover_rooms(
                 seen[rid] = {"id": rid, "full_name": rname}
 
         catalogue[loc] = sorted(seen.values(), key=lambda r: r["full_name"])
+
+    if not catalogue and first_failure is not None:
+        # Nothing was scanned, so nothing is saved: an empty catalogue would
+        # hide the configured locations from list_room_locations.
+        msg = "No location could be scanned; nothing was saved. " + " ".join(errors)
+        raise _tool_error(first_failure, msg)
 
     # Merge with existing cache so previous locations are preserved
     cache_path = _rooms_cache_path(instance_name)
@@ -2321,7 +2360,7 @@ async def find_available_rooms(
         )
     except IndicoError as e:
         msg = (
-            f"Could not fetch reservations for '{location}': {e}. "
+            f"Could not fetch reservations for '{location}': {str(e).rstrip('.')}. "
             "Check the location name and that the token has the 'Classic API' scope."
         )
         raise _tool_error(e, msg) from e
@@ -2505,7 +2544,8 @@ async def book_room(
     IMPORTANT CONSTRAINTS:
     - The booking must start and end on the same day (Indico API limitation for
       this endpoint; recurring or multi-day bookings must be made via the web UI).
-    - The token must have the 'Classic API (read and write)' scope.
+    - The token must have the 'Classic API (write only)' scope (write:legacy_api)
+      in addition to 'Classic API (read only)' (read:legacy_api).
     - Booking dates can be today or in the future; exact restrictions depend on
       the Indico instance's room booking policy.
 

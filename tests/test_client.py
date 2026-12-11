@@ -838,3 +838,17 @@ async def test_a_success_that_is_not_json_is_an_upstream_error(
         await call(client)
     assert exc.value.category == "upstream_error"
     assert "not JSON" in str(exc.value)
+
+
+@respx.mock
+async def test_a_write_scope_refusal_names_both_classic_api_scopes(client):
+    respx.post(f"{BASE}/api/roomBooking/bookRoom").mock(
+        return_value=_oauth_error_json("insufficient_scope", "Needs write")
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.post_form("roomBooking/bookRoom")
+    message = str(exc.value)
+    assert exc.value.category == "insufficient_scope"
+    assert "Classic API (write only)" in message
+    assert "read:legacy_api" in message
+    assert "read and write" not in message

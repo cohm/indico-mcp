@@ -391,7 +391,6 @@ async def test_get_attachment_content_returns_the_file_inline(
         "size_bytes": len(PDF_BYTES),
         "url": url,
         "content_included": True,
-        "next_step": None,
     }
     [block] = [b for b in result.content if b.type == "resource"]
     assert block.resource.mime_type == "application/pdf"

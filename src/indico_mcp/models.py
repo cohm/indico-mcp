@@ -613,8 +613,8 @@ class AttachmentContent(BaseModel):
     content_included: bool = Field(
         description="False when the file is over the inline limit and only its metadata is returned."
     )
-    next_step: str | None = Field(
-        default=None, description="What to do instead when the content is not included."
+    next_step: str | None = _optional(
+        "What to do instead when the content is not included."
     )
 
 
