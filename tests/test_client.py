@@ -231,6 +231,18 @@ async def test_download_stops_reading_an_undeclared_body_once_past_the_limit(cli
 
 
 @respx.mock
+async def test_download_reads_only_the_start_of_a_large_error_body(client):
+    # An error response is read to look for Indico's OAuth error, but a huge
+    # error body must not be held whole either: the size cap covers it too.
+    body = CountingStream(chunks=100_000, chunk_size=1024)
+    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(500, stream=body))
+    with pytest.raises(IndicoError, match="HTTP 500") as exc:
+        await client.download(f"{BASE}/f", max_size=10)
+    assert exc.value.status_code == 500
+    assert body.read <= 64  # 64 KiB of 1 KiB chunks
+
+
+@respx.mock
 async def test_download_size_limit_error_carries_the_file_metadata(client):
     # A caller that refuses the content can still tell the user what the file is.
     respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(
