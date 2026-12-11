@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import uvicorn
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.transforms import ToolTransform
@@ -125,7 +125,9 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp
 
-load_dotenv()
+# Search from the working directory, not from this module's install location,
+# so a .env next to where the server is started is found (docs/configuration.md).
+load_dotenv(find_dotenv(usecwd=True))
 
 # ---------------------------------------------------------------------------
 # Application lifecycle
