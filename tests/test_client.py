@@ -619,7 +619,7 @@ def _with_request(resp: httpx.Response, *, token: bool = True) -> httpx.Response
         pytest.param(httpx.Response(405), True, "not_found", id="405"),
         pytest.param(httpx.Response(400), True, "invalid_argument", id="400"),
         pytest.param(httpx.Response(429), True, "rate_limited", id="429"),
-        pytest.param(httpx.Response(500), True, "upstream_unavailable", id="500"),
+        pytest.param(httpx.Response(500), True, "upstream_error", id="500"),
         pytest.param(httpx.Response(503), True, "upstream_unavailable", id="503"),
         pytest.param(httpx.Response(418), True, "upstream_error", id="418"),
         pytest.param(
@@ -666,7 +666,7 @@ async def test_a_403_with_a_token_gets_the_token_fix_hint():
     assert "Repeating the call will not help" in str(exc.value)
 
 
-@pytest.mark.parametrize("status", [429, 500, 502])
+@pytest.mark.parametrize("status", [429, 502, 503, 504])
 async def test_transient_statuses_say_the_call_may_be_retried(client, status):
     with pytest.raises(IndicoError, match="retry") as exc:
         client._raise_for_indico_error(_with_request(httpx.Response(status)), "event 1")
@@ -777,3 +777,43 @@ async def test_a_booking_is_never_retried(client, first, monkeypatch):
     with pytest.raises(IndicoError):
         await client.post_form("roomBooking/bookRoom.json")
     assert route.call_count == 1
+
+
+async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
+    # Only gateway answers (502/503/504) and lost connections are retried and
+    # called transient; a 500 from Indico itself is not (AF guide E3).
+    with pytest.raises(IndicoError) as exc:
+        client._raise_for_indico_error(_with_request(httpx.Response(500)), "event 1")
+    assert exc.value.category == "upstream_error"
+    assert "retry" not in str(exc.value)
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "url",
+    ["https://elsewhere.example/f", "http://indico.example:8080/f"],
+    ids=["host", "port"],
+)
+async def test_a_rejected_download_url_is_an_invalid_argument(client, url):
+    with pytest.raises(IndicoError) as exc:
+        await client.download(url)
+    assert exc.value.category == "invalid_argument"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("method", "url", "call"),
+    [p for p in REQUEST_PATHS if p.id != "download"],
+)
+async def test_a_success_that_is_not_json_is_an_upstream_error(
+    client, method, url, call
+):
+    respx.route(method=method, url=url).mock(
+        return_value=httpx.Response(
+            200, text="not json", headers={"content-type": "application/json"}
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await call(client)
+    assert exc.value.category == "upstream_error"
+    assert "not JSON" in str(exc.value)
