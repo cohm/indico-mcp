@@ -67,6 +67,19 @@ def default_credential_hint(base_url: str) -> str:
     return f"Indico API tokens are managed at {base_url}/user/tokens/."
 
 
+def refuse_all_cookies() -> http.cookiejar.CookieJar:
+    """Return a cookie jar that stores nothing.
+
+    A client shared by every caller in HTTP mode would share its cookie jar
+    too: a session cookie Indico set on one caller's request would be sent
+    with the next caller's. Every request authenticates with a bearer token,
+    so no cookie is ever needed.
+    """
+    return http.cookiejar.CookieJar(
+        policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[])
+    )
+
+
 def _json_body(resp: httpx.Response) -> dict[str, Any]:
     if "json" not in resp.headers.get("content-type", ""):
         return {}
@@ -174,12 +187,9 @@ class IndicoClient:
         # its cookie jar: a session cookie Indico set on one caller's request
         # would be sent with the next caller's. Every request authenticates
         # with a bearer token, so no cookie is ever needed; refuse them all.
-        no_cookies = http.cookiejar.CookieJar(
-            policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[])
-        )
         self._http = httpx.AsyncClient(
             headers={"Accept": "application/json"},
-            cookies=no_cookies,
+            cookies=refuse_all_cookies(),
             follow_redirects=True,
             timeout=30.0,
         )

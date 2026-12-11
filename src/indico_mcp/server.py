@@ -202,22 +202,28 @@ def _credential_hint(instance: InstanceConfig) -> str:
 
 @asynccontextmanager
 async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
-    """Build one IndicoClient per configured instance for the server's lifetime."""
+    """Build one IndicoClient per configured instance for the server's lifetime.
+
+    In HTTP mode the token verifier's HTTP client lives as long, too.
+    """
     global _config, _clients
-    _config = Config()
-    token_provider = _caller_token if _bearer_auth else None
-    _clients = {
-        name: IndicoClient(
-            _config.get(name),
-            token_provider,
-            credential_hint=_credential_hint(_config.get(name)),
-        )
-        for name in _config.instance_names
-    }
-    yield
-    for c in _clients.values():
-        await c.aclose()
-    _clients.clear()
+    async with contextlib.AsyncExitStack() as stack:
+        if isinstance(app.auth, IndicoTokenVerifier):
+            await stack.enter_async_context(app.auth)
+        _config = Config()
+        token_provider = _caller_token if _bearer_auth else None
+        _clients = {
+            name: IndicoClient(
+                _config.get(name),
+                token_provider,
+                credential_hint=_credential_hint(_config.get(name)),
+            )
+            for name in _config.instance_names
+        }
+        yield
+        for c in _clients.values():
+            await c.aclose()
+        _clients.clear()
 
 
 # The server instructions are assembled from these sections so that they only
