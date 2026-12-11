@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import re
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -29,6 +30,7 @@ from starlette.routing import Route
 from indico_mcp import server
 from indico_mcp.client import IndicoClient
 from indico_mcp.config import Config, InstanceConfig
+from indico_mcp.limits import CallerConcurrencyLimit
 
 GOOD = "good-token"
 DOWN = "indico-is-down"
@@ -36,6 +38,7 @@ MAINTENANCE = "indico-serves-a-maintenance-page"
 PDF_BYTES = b"%PDF-1.4 fake slides"
 REFUSED_EVENT = "13"
 SCOPE_EVENT = "14"
+HELD_EVENT = "21"
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -60,6 +63,9 @@ class FakeIndico:
     download_auth: list[str | None] = field(default_factory=list)
     # Tokens Indico has revoked since they were issued.
     revoked: set[str] = field(default_factory=set)
+    # Exports of HELD_EVENT wait for this; held counts the requests waiting.
+    release: threading.Event = field(default_factory=threading.Event)
+    held: int = 0
 
 
 @pytest.fixture
@@ -86,7 +92,8 @@ def fake_indico() -> Iterator[FakeIndico]:
             return Response(status_code=503)
         if auth == f"Bearer {MAINTENANCE}":
             return Response("<html>maintenance</html>", media_type="text/html")
-        if (m := re.fullmatch(r"Bearer tok(\d+)", auth)) is not None:
+        # tok<N> and tok<N>-<anything> are tokens of Indico user N.
+        if (m := re.fullmatch(r"Bearer tok(\d+)(?:-\w+)?", auth)) is not None:
             return JSONResponse(
                 {
                     "id": int(m[1]),
@@ -108,6 +115,9 @@ def fake_indico() -> Iterator[FakeIndico]:
             )
         if request.path_params["event_id"] == SCOPE_EVENT:
             return JSONResponse({"error": "insufficient_scope"}, status_code=400)
+        if request.path_params["event_id"] == HELD_EVENT:
+            state.held += 1
+            await asyncio.to_thread(state.release.wait, 10)
         # Yield so that concurrent callers' requests interleave here.
         await asyncio.sleep(0.01)
         state.export_seen.append(
@@ -261,6 +271,29 @@ async def test_concurrent_callers_each_reach_indico_with_their_own_token(
         auth == f"Bearer tok{int(event_id) - 100}"
         for event_id, auth in fake_indico.export_seen
     )
+
+
+async def test_concurrency_is_bounded_per_indico_user_not_per_token(
+    indico_mcp_url, fake_indico
+):
+    # Two tokens of user 1 share one bucket; user 2 has their own (AF guide B3).
+    [limit] = [
+        m for m in server.app.middleware if isinstance(m, CallerConcurrencyLimit)
+    ]
+
+    async def one(token: str) -> None:
+        async with Client(f"{indico_mcp_url}/mcp", auth=token) as c:
+            await c.call_tool("get_event_details", {"event_id": int(HELD_EVENT)})
+
+    calls = [asyncio.create_task(one(t)) for t in ("tok1-a", "tok1-b", "tok2")]
+    try:
+        async with asyncio.timeout(10):
+            while fake_indico.held < 3:
+                await asyncio.sleep(0.01)
+        assert limit.active_callers() == 2
+    finally:
+        fake_indico.release.set()
+        await asyncio.gather(*calls)
 
 
 async def test_healthz_needs_no_token(indico_mcp_url):

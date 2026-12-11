@@ -10,7 +10,7 @@ Tools:
   browse_category            — list direct subcategories of a category by ID
   search_category_events     — list events in a category, filtered by date/keyword
   get_category_contributions — contributions across the events in a category, paged
-  get_event_details          — full event metadata + contributions
+  get_event_details          — event metadata + its first contributions (default 20)
   get_event_contributions    — flat list of contributions for an event
   get_event_sessions         — sessions with nested contributions (full agenda)
   search_events_by_keyword   — full-text search via Indico search API
@@ -296,6 +296,7 @@ next. For `[auth_required]`, `[token_rejected]`, `[insufficient_scope]` or
 Do not repeat any other failed call unchanged.
 
 """
+
 
 _INSTRUCTIONS_FILES_HEADER = """## Downloading files
 
@@ -610,13 +611,15 @@ MAX_OFFSET = 100_000
 M = TypeVar("M", bound=BaseModel)
 
 
-def _limit_field(what: str, default: int = DEFAULT_LIMIT) -> Any:
+def _limit_field(
+    what: str, default: int = DEFAULT_LIMIT, maximum: int = MAX_LIMIT
+) -> Any:
     return Field(
         default=default,
         description=f"Maximum {what} to return; fewer when the page would pass "
         f"the {MAX_RESULT_BYTES}-byte result limit.",
         ge=1,
-        le=MAX_LIMIT,
+        le=maximum,
     )
 
 
@@ -653,43 +656,64 @@ def _page(
     what: str,
     total: int | None = None,
     more: bool = False,
-    note: str | None = None,
+    positions: Sequence[int] | None = None,
+    scanned: int | None = None,
+    incomplete: bool = False,
+    extra_note: str | None = None,
     skip_hint: str = "",
     empty_hint: str = "",
 ) -> dict[str, Any]:
     """Return the ListResult fields for `window`, the records from `offset` on.
 
     The window is cut to what fits in MAX_RESULT_BYTES. `more` says records
-    follow the window; `total`, when known, counts them all. Without a `note`,
-    a truncated page gets one saying how to continue, and an empty page one
-    saying what to try next: `empty_hint` (AF guide E2).
+    follow the window; `total`, when known, counts them all. A truncated page
+    gets a note saying how to continue, and `extra_note` is added to any note.
+    An empty page without an `extra_note` gets one saying what to try next:
+    `empty_hint` (AF guide E2).
+
+    Offsets count upstream records. When the window skips some of them (an
+    export that drops events), `positions` gives each window record's index
+    from `offset` and `scanned` how many upstream records the whole window
+    covers, so the next page starts right after the last record shown.
+    `incomplete` marks a page truncated with no offset that reaches the rest.
     """
     kept = _fit(window, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
+    if positions is None:
+        positions = range(len(window))
     if window and kept == 0:
         msg = (
             f"The record at offset {offset} alone is over the {MAX_RESULT_BYTES}-byte "
-            f"result limit. {skip_hint}Pass offset={offset + 1} to skip it."
+            f"result limit. {skip_hint}Pass offset={offset + positions[0] + 1} to "
+            "skip it."
         )
         raise IndicoToolError(msg, category="too_large")
-    if not window and note is None:
-        note = _empty_note(what, offset, total, empty_hint)
-    end = offset + kept
     cut = kept < len(window)
+    if cut or scanned is None:
+        end = offset + (positions[kept - 1] + 1 if kept else 0)
+    else:
+        end = offset + scanned
     has_more = cut or more or (total is not None and end < total)
-    if has_more and note is None:
+    # A page that consumed nothing has nowhere further to go.
+    has_more = has_more and end > offset
+    notes = []
+    if has_more:
         of_total = f" of {total}" if total is not None else ""
         why = " to stay under the result size limit" if cut else ""
-        note = (
+        notes.append(
             f"Showing {kept}{of_total} {what} (offset={offset}){why}. "
             f"Pass offset={end} to see more."
         )
+    if extra_note:
+        notes.append(extra_note)
+    elif not window:
+        notes.append(_empty_note(what, offset, total, empty_hint))
     return {
         "items": window[:kept],
         "total": total,
         "offset": offset,
-        "truncated": has_more,
+        "truncated": has_more or incomplete,
         "next_offset": end if has_more else None,
-        "note": note,
+        "note": " ".join(notes) or None,
     }
 
 
@@ -891,9 +915,7 @@ async def find_events_by_title(
     to_date: Annotated[
         date_ | None, Field(description="End date filter (YYYY-MM-DD).")
     ] = None,
-    limit: Annotated[
-        int, Field(description="Maximum events to return.", ge=1, le=100)
-    ] = 10,
+    limit: Annotated[int, _limit_field("events", default=10, maximum=100)] = 10,
     offset: Annotated[int, _offset_field("title matches")] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
 ) -> ListResult[Event]:
@@ -935,44 +957,32 @@ async def find_events_by_title(
     except IndicoError as e:
         raise _tool_error(e) from e
 
+    # Offsets count title matches, some of which the export may drop (the date
+    # filter, deleted or protected events), so each event keeps its match index.
+    positions = [event_ids.index(str(e.id)) for e in events]
     shown = events[:limit]
-    kept = _fit(shown, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
-    items = shown[:kept]
-    # next_offset counts title matches, of which the date filter may have dropped some.
-    next_offset: int | None = None
-    if kept < len(events):
-        next_offset = (
-            offset + event_ids.index(str(items[-1].id)) + 1 if items else offset
-        )
-    elif len(event_ids) >= window:
-        next_offset = offset + (len(event_ids) if dated else limit)
-
-    note = None
-    if dated and len(event_ids) >= _DATE_FILTER_WINDOW:
-        note = (
-            f"Only the {_DATE_FILTER_WINDOW} most recent events matching '{title}' were "
-            "checked against the date range; older matches may be missing. Use a more "
-            f"specific title, or pass offset={next_offset} to check older matches."
-        )
-    elif next_offset is not None:
-        note = (
-            f"Showing {kept} events (offset={offset}). "
-            f"Pass offset={next_offset} to see more."
-        )
-    elif not items:
-        note = _empty_note(
-            "events",
-            offset,
-            None,
-            f"No title matches '{title}' in the date range. Try a shorter title "
-            "fragment, drop from_date/to_date, or use search_events_by_keyword.",
-        )
+    full_window = len(event_ids) >= window
     return ListResult[Event](
-        items=items,
-        offset=offset,
-        truncated=next_offset is not None,
-        next_offset=next_offset,
-        note=note,
+        **_page(
+            shown,
+            offset,
+            what="events",
+            more=len(events) > limit or full_window,
+            positions=positions[:limit],
+            # Past the last match shown when the limit stops the page, else past
+            # every match checked.
+            scanned=positions[limit - 1] + 1 if len(events) > limit else len(event_ids),
+            extra_note=(
+                f"Only the {_DATE_FILTER_WINDOW} most recent events matching '{title}' "
+                "from this offset were checked against the date range; older matches "
+                "may be missing. Use a more specific title, or continue from "
+                "next_offset."
+            )
+            if dated and full_window
+            else None,
+            empty_hint=f"No title matches '{title}' in the date range. Try a shorter "
+            "title fragment, drop from_date/to_date, or use search_events_by_keyword.",
+        )
     )
 
 
@@ -1082,6 +1092,9 @@ async def get_category_contributions(
     rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
     events_read = 0
     exhausted = False
+    # The export orders by start time only, so events starting together can
+    # come back in a different order per request; skip any already read.
+    seen_events: set[str] = set()
     for _ in range(_MAX_CATEGORY_EVENT_BATCHES):
         try:
             data = await client.export(
@@ -1100,6 +1113,9 @@ async def get_category_contributions(
         events = extract_results(data)
         events_read += len(events)
         for event in events:
+            if str(event.get("id")) in seen_events:
+                continue
+            seen_events.add(str(event.get("id")))
             event_ctx = normalize_event_header(event)
             rows.extend((c, event_ctx) for c in event.get("contributions", []))
         if len(events) < _CATEGORY_EVENT_BATCH:
@@ -1107,6 +1123,11 @@ async def get_category_contributions(
             break
         if len(rows) >= wanted:
             break
+    else:
+        # The cap was reached on a full batch: one more event says whether any follow.
+        exhausted = not await _category_has_events(
+            client, category_id, from_date, to_date, offset=events_read
+        )
 
     if not rows and events_read > 0:
         msg = (
@@ -1126,24 +1147,51 @@ async def get_category_contributions(
         )
         for c, event_ctx in rows[offset : offset + limit]
     ]
-    fields = _page(
-        window,
-        offset,
-        what="contributions",
-        total=len(rows) if exhausted else None,
-        more=len(rows) > offset + limit,
-        empty_hint="The category has no events in this date range: widen "
-        "from_date/to_date, or check category_id with search_categories.",
-    )
-    if not exhausted and len(rows) < wanted:
-        # The batch cap stopped the scan: later events exist but no offset reaches them.
-        fields["truncated"] = True
-        fields["note"] = (
-            (fields["note"] + " " if fields["note"] else "")
-            + f"Only the first {events_read} events of the category are read per call; "
-            "narrow the date range (from_date/to_date) to reach later events."
+    # The batch cap stopped the scan: later events exist but no offset reaches them.
+    capped = not exhausted and len(rows) < wanted
+    return ListResult[CategoryContribution](
+        **_page(
+            window,
+            offset,
+            what="contributions",
+            total=len(rows) if exhausted else None,
+            more=len(rows) > offset + limit,
+            incomplete=capped,
+            extra_note=(
+                f"Only the first {events_read} events of the category are read per "
+                "call; narrow the date range (from_date/to_date) to reach later events."
+            )
+            if capped
+            else None,
+            empty_hint="The category has no events in this date range: widen "
+            "from_date/to_date, or check category_id with search_categories.",
         )
-    return ListResult[CategoryContribution](**fields)
+    )
+
+
+async def _category_has_events(
+    client: IndicoClient,
+    category_id: int,
+    from_date: date_ | None,
+    to_date: date_ | None,
+    *,
+    offset: int,
+) -> bool:
+    """Return whether the category has an event past the first `offset` in range."""
+    try:
+        data = await client.export(
+            f"categ/{category_id}",
+            **{
+                "from": _iso(from_date),
+                "to": _iso(to_date),
+                "limit": 1,
+                "offset": offset,
+                "order": "start",
+            },
+        )
+    except IndicoError as e:
+        raise _tool_error(e) from e
+    return bool(extract_results(data))
 
 
 @app.tool(annotations=_reader("List events in a category"))
@@ -1166,7 +1214,7 @@ async def search_category_events(
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum number of events to return.", ge=1, le=MAX_LIMIT),
+        _limit_field("events"),
     ] = DEFAULT_LIMIT,
     offset: Annotated[int, _offset_field("events")] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
@@ -1397,21 +1445,25 @@ async def get_event_sessions(
         )
         for s in raw_sessions[offset : offset + limit]
     ]
-    fields = _page(
-        window,
-        offset,
-        what="session blocks",
-        total=len(raw_sessions),
-        empty_hint="The event has no sessions; get_event_contributions lists "
-        "its contributions.",
-    )
-    if any(s.contributions_truncated for s in fields["items"]):
-        fields["note"] = (
-            (fields["note"] + " " if fields["note"] else "")
-            + "Some blocks list only their first contributions (contributions_truncated); "
-            f"get_event_contributions(event_id={event_id}) pages through them all."
+    trimmed = any(s.contributions_truncated for s in window)
+    return ListResult[Session](
+        **_page(
+            window,
+            offset,
+            what="session blocks",
+            total=len(raw_sessions),
+            extra_note=(
+                "A block with contributions_truncated lists only its first "
+                f"contributions; get_event_contributions(event_id={event_id}) pages "
+                "through them all."
+            )
+            if trimmed
+            else None,
+            skip_hint="Retry with include_notes=false and include_attachments=false, or ",
+            empty_hint="The event has no sessions; get_event_contributions lists "
+            "its contributions.",
         )
-    return ListResult[Session](**fields)
+    )
 
 
 def _fit_session(session: Session) -> Session:
@@ -1432,9 +1484,7 @@ def _fit_session(session: Session) -> Session:
 @app.tool(annotations=_reader("Search events by keyword"))
 async def search_events_by_keyword(
     keyword: Annotated[str, Field(description="Search term.")],
-    limit: Annotated[
-        int, Field(description="Maximum events to return.", ge=1, le=100)
-    ] = 20,
+    limit: Annotated[int, _limit_field("events", default=20, maximum=100)] = 20,
     offset: Annotated[int, _offset_field("matches")] = 0,
     instance: Annotated[str | None, _instance_field()] = None,
 ) -> ListResult[Event]:
@@ -1455,52 +1505,67 @@ async def search_events_by_keyword(
     first_page, skip = divmod(offset, _SEARCH_PAGE_SIZE)
     wanted = skip + limit
 
-    # Try the modern search API first
-    event_ids: list[int] = []
+    # Try the modern search API first. Offsets count its hits, including any
+    # without an event, so hit_ids keeps a None for those.
+    hit_ids: list[int | None] = []
     total: int | None = None
+    more_pages = False
     hit_page_cap = False
     pages_fetched = 0
     try:
         # Search API returns {"results": [{"event_id": ..., ...}], "pages": n}, one page at a time
         page = first_page + 1
         max_pages = _MAX_SEARCH_PAGES
-        while len(event_ids) < wanted:
+        while len(hit_ids) < wanted:
             data = await client.get(
                 "search/api/search", q=keyword, type="event", page=page
             )
             pages_fetched += 1
             total = data.get("total")
             hits = data.get("results", [])
-            event_ids += [r["event_id"] for r in hits if r.get("event_id")]
+            hit_ids += [r.get("event_id") or None for r in hits]
             if pages_fetched == 1 and hits:
                 # Pages are fixed-size, so the request needs at most ceil(wanted / page size) of them.
                 max_pages = min(math.ceil(wanted / len(hits)), _MAX_SEARCH_PAGES)
-            if page >= data.get("pages", 0):
+            more_pages = page < data.get("pages", 0)
+            if not more_pages:
                 break
             if pages_fetched >= max_pages:
-                hit_page_cap = len(event_ids) < wanted
+                hit_page_cap = len(hit_ids) < wanted
                 break
             page += 1
     except IndicoError as e:
         if e.status_code not in _FALLBACK_STATUSES:
             raise _tool_error(e) from e
         # Search API not available on this instance or to this token, fall through to legacy
-    event_ids = event_ids[skip:]
-    if event_ids:
+    else:
+        # The search API answered, so its hits are the result, even when there
+        # are none from this offset; the title search would mix in other events.
+        window_ids = hit_ids[skip : skip + limit]
         try:
-            events = await _export_events(client, event_ids[:limit])
+            events = await _export_events(
+                client, [i for i in window_ids if i is not None]
+            )
         except IndicoError as e:
             raise _tool_error(e) from e
-        note = None
-        if hit_page_cap:
-            note = (
-                f"Stopped after {pages_fetched} search pages with {len(event_ids)} of "
-                f"{limit} requested matches; use a more specific keyword, or pass "
-                f"offset={offset + len(events)} to continue."
-            )
+        position = {str(i): n for n, i in reversed(list(enumerate(window_ids)))}
         return ListResult[Event](
             **_page(
-                events, offset, what="events", total=total, more=hit_page_cap, note=note
+                events,
+                offset,
+                what="events",
+                total=total,
+                more=hit_page_cap or more_pages or len(hit_ids) > skip + limit,
+                positions=[position[str(e.id)] for e in events],
+                scanned=len(window_ids),
+                extra_note=(
+                    f"Stopped after {pages_fetched} search pages; use a more specific "
+                    "keyword, or continue from next_offset."
+                )
+                if hit_page_cap
+                else None,
+                empty_hint="Try another keyword, or find_events_by_title with a "
+                "fragment of the event title.",
             )
         )
 
@@ -1673,7 +1738,9 @@ async def list_event_attachments(
         )
 
     return ListResult[Attachment](
-        **_page(window, offset, what="attachments", total=len(attachments), note=note)
+        **_page(
+            window, offset, what="attachments", total=len(attachments), extra_note=note
+        )
     )
 
 
@@ -1996,16 +2063,21 @@ def _rooms_result(
     """Rooms sorted by name, one page of them in the listing envelope."""
     ranked = sorted(rooms, key=lambda r: r["full_name"])
     window = [Room.model_validate(r) for r in ranked[offset : offset + limit]]
-    fields = _page(
-        window, offset, what="rooms", total=len(ranked), empty_hint=empty_hint
-    )
-    if scan_capped:
-        fields["note"] = (
-            (fields["note"] + " " if fields["note"] else "")
-            + f"Rooms were found among the first {_MAX_RESERVATIONS_SCANNED} "
-            "reservations only; pass name_filter to look a room up by name."
+    return ListResult[Room](
+        **_page(
+            window,
+            offset,
+            what="rooms",
+            total=len(ranked),
+            extra_note=(
+                f"Rooms were found among the first {_MAX_RESERVATIONS_SCANNED} "
+                "reservations only; pass name_filter to look a room up by name."
+            )
+            if scan_capped
+            else None,
+            empty_hint=empty_hint,
         )
-    return ListResult[Room](**fields)
+    )
 
 
 def _span(start: str, end: str, **params: str | int) -> dict[str, str | int]:
