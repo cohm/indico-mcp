@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -144,16 +145,22 @@ def test_stdio_never_writes_logs_to_stdout(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_http_mode_logs_json_to_stdout_with_no_uvicorn_access_log(monkeypatch):
+def test_http_mode_logs_json_and_serves_the_request_log_outermost(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(server.app, "run", lambda **kwargs: seen.update(kwargs))
+
+    def run(asgi_app: Any, **kwargs: Any) -> None:
+        seen.update(kwargs, app=asgi_app)
+
+    monkeypatch.setattr(uvicorn, "run", run)
     configured: list[Any] = []
     monkeypatch.setattr(
         server, "configure_logging", lambda *args: configured.append(args)
     )
-    server.main(["--transport", "http"])
+    server.main(["--transport", "http", "--port", "9999"])
     assert configured == [()]
-    assert seen["uvicorn_config"] == {"access_log": False, "log_config": None}
-    assert [m.cls for m in seen["middleware"]] == [RequestLogMiddleware]
-    assert seen["stateless_http"] is True
+    # Outside fastmcp's own middleware, so the token check's lines carry the id too.
+    assert isinstance(seen["app"], RequestLogMiddleware)
+    assert seen["access_log"] is False
+    assert seen["log_config"] is None
+    assert seen["port"] == 9999

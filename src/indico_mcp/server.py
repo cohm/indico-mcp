@@ -59,6 +59,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
+import uvicorn
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
@@ -68,7 +69,6 @@ from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, NaiveDatetime
-from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
@@ -121,8 +121,8 @@ from .observability import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Sequence
 
-    from starlette.applications import Starlette
     from starlette.requests import Request
+    from starlette.types import ASGIApp
 
 load_dotenv()
 
@@ -451,14 +451,15 @@ def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None
     _apply_mode()
 
 
-def _http_middleware() -> list[ASGIMiddleware]:
-    """ASGI middleware for the HTTP transport: request id and access line (AF guide L1)."""
-    return [ASGIMiddleware(RequestLogMiddleware)]
+def http_app() -> ASGIApp:
+    """Return the stateless streamable-HTTP app, as `--transport http` serves it.
 
-
-def http_app() -> Starlette:
-    """Return the stateless streamable-HTTP app, as `--transport http` serves it."""
-    return app.http_app(stateless_http=True, middleware=_http_middleware())
+    RequestLogMiddleware wraps the whole app rather than joining fastmcp's
+    middleware list, which runs inside the authentication middleware: the
+    request id must be bound before the token check logs (AF guide L1).
+    """
+    # Stateless: no per-session server state, so any replica can serve any request.
+    return RequestLogMiddleware(app.http_app(stateless_http=True))
 
 
 def set_read_only(read_only: bool) -> None:
@@ -2624,17 +2625,15 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as exc:
         parser.error(str(exc))
     configure_logging()
-    app.run(
-        transport="http",
+    uvicorn.run(
+        http_app(),
         host=args.host,
         port=args.port,
-        # Stateless: no per-session server state, so any replica can serve any request.
-        stateless_http=True,
-        middleware=_http_middleware(),
-        show_banner=False,
         # RequestLogMiddleware writes the access line, without successful health
         # probes (AF guide L3); uvicorn's own lines go through configure_logging.
-        uvicorn_config={"access_log": False, "log_config": None},
+        access_log=False,
+        log_config=None,
+        timeout_graceful_shutdown=2,
     )
 
 

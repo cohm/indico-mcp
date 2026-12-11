@@ -704,3 +704,18 @@ async def test_the_server_lifespan_opens_and_closes_the_verifiers_client(monkeyp
         assert http is not None
         assert not http.is_closed
     assert http.is_closed
+
+
+async def test_the_token_checks_lines_carry_the_request_id(indico_mcp_url, json_log):
+    headers = {
+        **MCP_HEADERS,
+        "Authorization": "Bearer revoked-token",
+        "X-Request-ID": "r-6",
+    }
+    async with httpx.AsyncClient() as http:
+        resp = await http.post(
+            f"{indico_mcp_url}/mcp", json=INITIALIZE, headers=headers
+        )
+    assert resp.status_code == 401
+    [refusal] = [e for e in _entries(json_log) if e["logger"] == "indico_mcp.auth"]
+    assert refusal["request_id"] == "r-6"
