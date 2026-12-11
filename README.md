@@ -241,7 +241,10 @@ and uses it for every Indico call made on that request.
 - If Indico cannot be reached for the check, the answer is **HTTP 503**, not
   401: an outage is not a bad token.
 - A successful check is cached for 60 s (`--auth-cache-ttl`); a failed one is
-  never cached.
+  never cached. The TTL is the longest a revoked token keeps passing the check:
+  as soon as Indico refuses the token during a tool call, that call fails with
+  `[token_rejected]` and the cached check is dropped, so the next request gets
+  the 401.
 
 The token needs the `read:legacy_api` scope ("Classic API (read only)") for the
 export API, plus `read:user` or `read:everything` for the token check. Tools

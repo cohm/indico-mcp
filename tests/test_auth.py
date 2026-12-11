@@ -179,3 +179,29 @@ async def test_cache_is_per_token(verifier):
     await verifier.verify_token("tok-a")
     await verifier.verify_token("tok-b")
     assert route.call_count == 2
+
+
+@respx.mock
+async def test_forget_makes_the_next_request_check_the_token_again(verifier):
+    # A token Indico refused during a tool call is evicted, so the next
+    # request gets a fresh check (and a 401) instead of the cached success.
+    route = respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    await verifier.verify_token("tok")
+    await verifier.verify_token("other")
+    verifier.forget("tok")
+    route.mock(return_value=httpx.Response(401))
+    assert await verifier.verify_token("tok") is None
+    assert await verifier.verify_token("other") is not None
+    assert route.call_count == 3
+
+
+def test_forget_of_an_unknown_token_is_a_no_op(verifier):
+    verifier.forget("never-seen")
+
+
+@respx.mock
+async def test_the_verified_identity_carries_the_users_name_and_email(verifier):
+    respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    access = await verifier.verify_token("tok")
+    assert access is not None
+    assert access.claims == {"email": "a@example.org", "name": "A B"}

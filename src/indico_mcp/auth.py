@@ -63,6 +63,12 @@ class _IndicoUnavailableMiddleware:
             await response(scope, receive, send)
 
 
+def _full_name(user: dict[str, object]) -> str | None:
+    """The user's name as /api/user/ gives it, or None when it gives none."""
+    parts = [user.get("first_name"), user.get("last_name")]
+    return " ".join(str(p) for p in parts if p) or None
+
+
 @dataclass
 class _CacheEntry:
     access: AccessToken
@@ -75,6 +81,13 @@ class IndicoTokenVerifier(TokenVerifier):
     Successful lookups are cached for ``cache_ttl_seconds``, keyed by the
     token's SHA-256 so the raw token is never a dict key. Rejections are not
     cached, so a token the user just re-authorised works immediately.
+
+    A token revoked while its success is cached would keep passing the check,
+    and Indico's refusal would surface only as a tool error inside a 200. So
+    when a tool call finds Indico refusing the token, the server calls
+    ``forget``: the next request is checked afresh and gets the 401 a gateway
+    acts on (AF guide X2). Until a tool call meets the refusal, the cache TTL
+    bounds how long a revoked token still passes the check.
 
     Only a definite refusal from Indico (401/403, or ``null`` user) rejects
     the token. A network error, a 5xx or an unreadable reply raises
@@ -101,13 +114,21 @@ class IndicoTokenVerifier(TokenVerifier):
         """Add the middleware that turns an Indico outage into HTTP 503."""
         return [Middleware(_IndicoUnavailableMiddleware), *super().get_middleware()]
 
+    @staticmethod
+    def _key(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def forget(self, token: str) -> None:
+        """Drop ``token``'s cached check, so the next request checks it again."""
+        self._cache.pop(self._key(token), None)
+
     def _prune(self, now: float) -> None:
         for key in [k for k, e in self._cache.items() if e.expires <= now]:
             del self._cache[key]
 
     async def verify_token(self, token: str) -> AccessToken | None:
         """Return the caller's identity, or None if Indico refuses the token."""
-        key = hashlib.sha256(token.encode()).hexdigest()
+        key = self._key(token)
         now = self._clock()
         self._prune(now)
         if (entry := self._cache.get(key)) is not None:
@@ -165,7 +186,7 @@ class IndicoTokenVerifier(TokenVerifier):
             client_id="indico",
             scopes=[],
             subject=str(user["id"]),
-            claims={"email": user.get("email")},
+            claims={"email": user.get("email"), "name": _full_name(user)},
         )
         self._cache[key] = _CacheEntry(access=access, expires=now + self._ttl)
         return access

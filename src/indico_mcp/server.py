@@ -508,11 +508,27 @@ _NEXT_STEPS: dict[ErrorCategory, str] = {
 }
 
 
+def _forget_rejected_token() -> None:
+    """Evict the caller's token from the token-check cache (HTTP mode).
+
+    Indico refused the token during a tool call, so it was revoked after its
+    check was cached. Without this the cached success would let the token pass
+    until the entry expired, every call failing inside a 200; with it the next
+    request is checked afresh and gets a 401, from which a gateway learns that
+    the token is dead (AF guide X2).
+    """
+    access = get_access_token()
+    if isinstance(app.auth, IndicoTokenVerifier) and access is not None:
+        app.auth.forget(access.token)
+
+
 def _tool_error(exc: IndicoError, message: str | None = None) -> IndicoToolError:
     """Return the tool error for a failed Indico request, keeping its category.
 
     ``message`` replaces the client's text when the tool can say more.
     """
+    if exc.category == "token_rejected":
+        _forget_rejected_token()
     text = message or str(exc)
     if message is None and (step := _NEXT_STEPS.get(exc.category)):
         text = f"{text} {step}"

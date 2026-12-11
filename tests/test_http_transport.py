@@ -35,6 +35,7 @@ DOWN = "indico-is-down"
 MAINTENANCE = "indico-serves-a-maintenance-page"
 PDF_BYTES = b"%PDF-1.4 fake slides"
 REFUSED_EVENT = "13"
+SCOPE_EVENT = "14"
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -57,6 +58,8 @@ class FakeIndico:
     # (event_id, Authorization header) for every export request.
     export_seen: list[tuple[str, str | None]] = field(default_factory=list)
     download_auth: list[str | None] = field(default_factory=list)
+    # Tokens Indico has revoked since they were issued.
+    revoked: set[str] = field(default_factory=set)
 
 
 @pytest.fixture
@@ -67,6 +70,8 @@ def fake_indico() -> Iterator[FakeIndico]:
     async def api_user(request: Request) -> Response:
         state.user_lookups += 1
         auth = request.headers.get("authorization", "")
+        if auth.removeprefix("Bearer ") in state.revoked:
+            return JSONResponse({"error": "invalid_token"}, status_code=401)
         if auth == f"Bearer {GOOD}":
             return JSONResponse(
                 {
@@ -101,6 +106,8 @@ def fake_indico() -> Iterator[FakeIndico]:
                 {"error": "invalid_token", "error_description": "revoked"},
                 status_code=400,
             )
+        if request.path_params["event_id"] == SCOPE_EVENT:
+            return JSONResponse({"error": "insufficient_scope"}, status_code=400)
         # Yield so that concurrent callers' requests interleave here.
         await asyncio.sleep(0.01)
         state.export_seen.append(
@@ -477,3 +484,40 @@ async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
     assert "booked_for" not in tool.input_schema["properties"]
     assert result.is_error
     assert "booked_for" in result.content[0].text
+
+
+async def test_a_token_indico_refuses_mid_call_is_rejected_on_the_next_request(
+    indico_mcp_url, fake_indico
+):
+    # The token check is cached, so a token revoked after it passed reaches
+    # a tool, and Indico refuses it there. The refusal evicts the cached
+    # check, so the next request gets the 401 a gateway acts on (AF guide X2),
+    # not another tool error inside a 200.
+    async with Client(f"{indico_mcp_url}/mcp", auth="tok5") as c:
+        await c.call_tool("get_event_details", {"event_id": 42})
+        lookups = fake_indico.user_lookups
+        fake_indico.revoked.add("tok5")
+        result = await c.call_tool(
+            "get_event_details", {"event_id": int(REFUSED_EVENT)}, raise_on_error=False
+        )
+    assert result.is_error
+    assert result.content[0].text.startswith("[token_rejected] ")
+    assert fake_indico.user_lookups == lookups  # served from the cache until now
+
+    resp = await _post_initialize(indico_mcp_url, "tok5")
+    assert resp.status_code == 401
+    assert fake_indico.user_lookups == lookups + 1
+
+
+async def test_a_scope_refusal_mid_call_keeps_the_cached_check(
+    indico_mcp_url, fake_indico
+):
+    # Insufficient scope is not a dead token: the broker must not drop it.
+    async with Client(f"{indico_mcp_url}/mcp", auth="tok6") as c:
+        result = await c.call_tool(
+            "get_event_details", {"event_id": int(SCOPE_EVENT)}, raise_on_error=False
+        )
+    assert result.content[0].text.startswith("[insufficient_scope] ")
+    lookups = fake_indico.user_lookups
+    assert (await _post_initialize(indico_mcp_url, "tok6")).status_code == 200
+    assert fake_indico.user_lookups == lookups
