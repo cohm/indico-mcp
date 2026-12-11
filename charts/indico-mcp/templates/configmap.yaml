@@ -15,7 +15,7 @@ data:
     [dependencies]
     indico-mcp = "=={{ .Values.indicoMcp.version }}"
     {{- range $name, $spec := .Values.indicoMcp.extraPixiDependencies }}
-    {{ $name }} = "{{ $spec }}"
+    {{ $name | quote }} = {{ $spec | quote }}
     {{- end }}
   {{- if .Values.indicoMcp.pixiLockContent }}
   pixi.lock: |

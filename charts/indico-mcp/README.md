@@ -24,39 +24,41 @@ it directly.
 
 ## Values
 
-| Key                                         | Default                   | Description                                                          |
-| ------------------------------------------- | ------------------------- | -------------------------------------------------------------------- |
-| `image.repository`                          | `ghcr.io/prefix-dev/pixi` | Image the init + main containers run (no published indico-mcp image) |
-| `image.tag`                                 | `0.69.0-jammy`            | pixi image tag                                                       |
-| `image.pullPolicy`                          | `IfNotPresent`            | Image pull policy                                                    |
-| `imagePullSecrets`                          | `[]`                      | Pull secrets for the pixi image                                      |
-| `indicoMcp.version`                         | `0.0.0`                   | indico-mcp release pinned into the rendered `pixi.toml`              |
-| `indicoMcp.extraPixiDependencies`           | `{}`                      | Extra conda-forge deps merged into `pixi.toml` (name -> spec)        |
-| `indicoMcp.pixiLockContent`                 | `""`                      | Frozen `pixi.lock` for reproducible installs (`--set-file`)          |
-| `replicaCount`                              | `1`                       | Deployment replicas (the server is stateless)                        |
-| `readOnly`                                  | `true`                    | Hide `book_room` (`--read-only`)                                     |
-| `server.host`                               | `0.0.0.0`                 | Bind address (`--host`)                                              |
-| `server.port`                               | `8000`                    | MCP HTTP port, also serves `/healthz` (`--port`)                     |
-| `server.authCacheTtl`                       | `""`                      | Seconds to cache a token check (`--auth-cache-ttl`); empty = 60      |
-| `indico.baseUrl`                            | `https://indico.cern.ch`  | The Indico instance (`INDICO_BASE_URL`)                              |
-| `extraArgs`                                 | `[]`                      | Extra `indico-mcp` arguments                                         |
-| `extraEnv`                                  | `[]`                      | Extra `corev1.EnvVar`s; `INDICO_TOKEN`/`INDICO_<NAME>_TOKEN` refused |
-| `ingress.enabled`                           | `false`                   | Create an Ingress                                                    |
-| `ingress.className`                         | `nginx`                   | Ingress class                                                        |
-| `ingress.host`                              | `""`                      | External hostname (required when `ingress.enabled`)                  |
-| `ingress.annotations`                       | cert-manager issuer       | Ingress annotations                                                  |
-| `ingress.tls.enabled`                       | `true`                    | Enable TLS on the Ingress                                            |
-| `ingress.tls.secretName`                    | `""`                      | TLS Secret name; defaults to `<fullname>-tls`                        |
-| `service.type`                              | `ClusterIP`               | Service type                                                         |
-| `service.port`                              | `80`                      | Service port mapped to `server.port`                                 |
-| `serviceAccount.create`                     | `false`                   | Create a ServiceAccount                                              |
-| `serviceAccount.name`                       | `""`                      | ServiceAccount name (default SA when empty and not created)          |
-| `serviceAccount.annotations`                | `{}`                      | ServiceAccount annotations                                           |
-| `resources` / `initResources`               | see values                | Main / pixi-install container resources                              |
-| `podAnnotations` / `podLabels`              | `{}`                      | Extra pod metadata                                                   |
-| `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}`        | Scheduling controls                                                  |
-| `podSecurityContext`                        | `{}`                      | Pod-level securityContext (verbatim)                                 |
-| `securityContext`                           | drop-all, no-priv-esc     | Container securityContext for init + main containers                 |
+| Key                                         | Default                   | Description                                                           |
+| ------------------------------------------- | ------------------------- | --------------------------------------------------------------------- |
+| `image.repository`                          | `ghcr.io/prefix-dev/pixi` | Image the init + main containers run (no published indico-mcp image)  |
+| `image.tag`                                 | `0.69.0-jammy`            | pixi image tag                                                        |
+| `image.pullPolicy`                          | `IfNotPresent`            | Image pull policy                                                     |
+| `imagePullSecrets`                          | `[]`                      | Pull secrets for the pixi image                                       |
+| `nameOverride` / `fullnameOverride`         | `""`                      | Override the chart name / the full resource name                      |
+| `indicoMcp.version`                         | `0.0.0`                   | indico-mcp release pinned into the rendered `pixi.toml`               |
+| `indicoMcp.extraPixiDependencies`           | `{}`                      | Extra conda-forge deps merged into `pixi.toml` (name -> spec)         |
+| `indicoMcp.pixiLockContent`                 | `""`                      | Frozen `pixi.lock` for reproducible installs (`--set-file`)           |
+| `replicaCount`                              | `1`                       | Deployment replicas (the server is stateless)                         |
+| `readOnly`                                  | `true`                    | Hide `book_room` (`--read-only`)                                      |
+| `server.host`                               | `0.0.0.0`                 | Bind address (`--host`)                                               |
+| `server.port`                               | `8000`                    | MCP HTTP port, also serves `/healthz` (`--port`)                      |
+| `server.authCacheTtl`                       | `""`                      | Whole seconds to cache a token check (`--auth-cache-ttl`); empty = 60 |
+| `indico.baseUrl`                            | `https://indico.cern.ch`  | The Indico instance (`INDICO_BASE_URL`)                               |
+| `extraArgs`                                 | `[]`                      | Extra `indico-mcp` arguments                                          |
+| `extraEnv`                                  | `[]`                      | Extra `corev1.EnvVar`s; `INDICO_TOKEN`/`INDICO_<NAME>_TOKEN` refused  |
+| `extraVolumes` / `extraVolumeMounts`        | `[]`                      | Extra volumes / mounts for the main container (verbatim)              |
+| `ingress.enabled`                           | `false`                   | Create an Ingress                                                     |
+| `ingress.className`                         | `nginx`                   | Ingress class                                                         |
+| `ingress.host`                              | `""`                      | External hostname (required when `ingress.enabled`)                   |
+| `ingress.annotations`                       | cert-manager issuer       | Ingress annotations                                                   |
+| `ingress.tls.enabled`                       | `true`                    | Enable TLS on the Ingress                                             |
+| `ingress.tls.secretName`                    | `""`                      | TLS Secret name; defaults to `<fullname>-tls`                         |
+| `service.type`                              | `ClusterIP`               | Service type                                                          |
+| `service.port`                              | `80`                      | Service port mapped to `server.port`                                  |
+| `serviceAccount.create`                     | `false`                   | Create a ServiceAccount                                               |
+| `serviceAccount.name`                       | `""`                      | ServiceAccount name (default SA when empty and not created)           |
+| `serviceAccount.annotations`                | `{}`                      | ServiceAccount annotations                                            |
+| `resources` / `initResources`               | see values                | Main / pixi-install container resources                               |
+| `podAnnotations` / `podLabels`              | `{}`                      | Extra pod metadata                                                    |
+| `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}`        | Scheduling controls                                                   |
+| `podSecurityContext`                        | `{}`                      | Pod-level securityContext (verbatim)                                  |
+| `securityContext`                           | non-root, read-only root  | Container securityContext for init + main containers (uid 1000)       |
 
 The chart has no NetworkPolicy (deployments add their own), and no
 ServiceMonitor or Grafana dashboard: indico-mcp exposes no `/metrics` endpoint.

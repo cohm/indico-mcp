@@ -65,9 +65,17 @@ Validate values. Fails the render early with a clear message rather than
 producing a manifest the server would reject at startup.
 */}}
 {{- define "indico-mcp.validate" -}}
+{{- /* The server reads INDICO_TOKEN, or INDICO_<NAME.upper()>_TOKEN for an
+instance name of [A-Za-z0-9_-]; match any case so no spelling slips past. */ -}}
 {{- range .Values.extraEnv -}}
-{{- if regexMatch "^INDICO_([A-Z0-9_]+_)?TOKEN$" (.name | default "") -}}
+{{- if regexMatch "^INDICO_([A-Za-z0-9_-]+_)?TOKEN$" (.name | default "") -}}
 {{- fail (printf "extraEnv %s would give the server a shared Indico token; HTTP mode authenticates each caller with their own token and refuses to start with one" .name) -}}
+{{- end -}}
+{{- end -}}
+{{- $ttl := .Values.server.authCacheTtl -}}
+{{- if and (not (kindIs "invalid" $ttl)) (ne (toString $ttl) "") -}}
+{{- if not (regexMatch "^[0-9]+$" (toString $ttl)) -}}
+{{- fail (printf "server.authCacheTtl must be a non-negative whole number of seconds, got %v" $ttl) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -85,9 +93,11 @@ through the container's `sh -c`.
 {{- if .Values.readOnly -}}
 {{- $args = append $args "--read-only" -}}
 {{- end -}}
-{{- with .Values.server.authCacheTtl | toString -}}
+{{- /* Unset (null or "") means the server's default; validate checked the rest. */ -}}
+{{- $ttl := .Values.server.authCacheTtl -}}
+{{- if and (not (kindIs "invalid" $ttl)) (ne (toString $ttl) "") -}}
 {{- $args = append $args "--auth-cache-ttl" -}}
-{{- $args = append $args . -}}
+{{- $args = append $args (toString $ttl) -}}
 {{- end -}}
 {{- range .Values.extraArgs -}}
 {{- $args = append $args (. | toString) -}}
@@ -97,4 +107,16 @@ through the container's `sh -c`.
 {{- $quoted = append $quoted (printf "'%s'" (replace "'" "'\\''" .)) -}}
 {{- end -}}
 {{- $quoted | join " " -}}
+{{- end }}
+
+{{/*
+Environment shared by the pixi-install and main containers. HOME points at the
+/workspace emptyDir, so pixi's package cache (~/.cache/rattler) lands on the
+same writable volume as the environment: the containers run as a non-root
+user with a read-only root filesystem, and the image's HOME (/root) is
+neither writable nor theirs.
+*/}}
+{{- define "indico-mcp.pixiEnv" -}}
+- name: HOME
+  value: /workspace
 {{- end }}

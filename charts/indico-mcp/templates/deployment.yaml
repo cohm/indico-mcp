@@ -50,12 +50,22 @@ spec:
               {{- if .Values.indicoMcp.pixiLockContent }}
               cp /pixi-config/pixi.lock /workspace/pixi.lock
               {{- end }}
+              {{- if .Values.indicoMcp.pixiLockContent }}
+              # --locked: a lock that no longer matches pixi.toml fails the
+              # install instead of being silently re-solved.
+              pixi install --locked --manifest-path /workspace/pixi.toml
+              {{- else }}
               pixi install --manifest-path /workspace/pixi.toml
+              {{- end }}
+          env:
+            {{- include "indico-mcp.pixiEnv" . | nindent 12 }}
           volumeMounts:
             - name: pixi-config
               mountPath: /pixi-config
             - name: workspace
               mountPath: /workspace
+            - name: tmp
+              mountPath: /tmp
           resources:
             {{- toYaml .Values.initResources | nindent 12 }}
       containers:
@@ -73,6 +83,7 @@ spec:
               eval "$(pixi shell-hook --manifest-path /workspace/pixi.toml --shell bash)"
               exec indico-mcp {{ include "indico-mcp.args" . }}
           env:
+            {{- include "indico-mcp.pixiEnv" . | nindent 12 }}
             - name: INDICO_BASE_URL
               value: {{ .Values.indico.baseUrl | quote }}
             {{- with .Values.extraEnv }}
@@ -103,6 +114,11 @@ spec:
           volumeMounts:
             - name: workspace
               mountPath: /workspace
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: pixi-config
           configMap:
@@ -116,6 +132,11 @@ spec:
               {{- end }}
         - name: workspace
           emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

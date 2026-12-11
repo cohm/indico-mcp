@@ -28,6 +28,15 @@ expect_contains() {
   elif grep -qF -- "${needle}" <<<"${output}"; then pass "${desc}"; else fail "${desc}"; fi
 }
 
+# expect_line <description> <whole line> <helm template args...>
+expect_line() {
+  local desc="$1" line="$2" output
+  shift 2
+  if ! output="$(render "$@")"; then
+    fail "${desc} (render failed)"
+  elif grep -qxF -- "${line}" <<<"${output}"; then pass "${desc}"; else fail "${desc}"; fi
+}
+
 # expect_absent <description> <needle> <helm template args...>
 expect_absent() {
   local desc="$1" needle="$2" output
@@ -51,6 +60,7 @@ expect_render_error() {
 }
 
 SERVICE=(--show-only templates/service.yaml)
+TEST_POD=(--show-only templates/tests/test-healthz.yaml)
 DEPLOYMENT=(--show-only templates/deployment.yaml)
 CONFIGMAP=(--show-only templates/configmap.yaml)
 
@@ -62,6 +72,16 @@ expect_absent "readOnly=false drops --read-only" "--read-only" "${DEPLOYMENT[@]}
 expect_absent "no --auth-cache-ttl unless set" "--auth-cache-ttl" "${DEPLOYMENT[@]}"
 expect_contains "server.authCacheTtl adds --auth-cache-ttl" "'--auth-cache-ttl' '30'" \
   "${DEPLOYMENT[@]}" --set server.authCacheTtl=30
+expect_absent "a null server.authCacheTtl adds no flag" "--auth-cache-ttl" "${DEPLOYMENT[@]}" \
+  --set server.authCacheTtl=null
+expect_absent "an empty server.authCacheTtl adds no flag" "--auth-cache-ttl" "${DEPLOYMENT[@]}" \
+  --set-string server.authCacheTtl=
+expect_contains "server.authCacheTtl=0 is kept" "'--auth-cache-ttl' '0'" \
+  "${DEPLOYMENT[@]}" --set server.authCacheTtl=0
+expect_render_error "a non-numeric server.authCacheTtl is refused" "server.authCacheTtl must be" \
+  --set server.authCacheTtl=soon
+expect_render_error "a negative server.authCacheTtl is refused" "server.authCacheTtl must be" \
+  --set server.authCacheTtl=-5
 expect_contains "extraArgs are appended, quoted" "'--read-only' '--some flag'" \
   "${DEPLOYMENT[@]}" --set 'extraArgs={--some flag}'
 expect_contains "indico.baseUrl defaults to indico.cern.ch" 'value: "https://indico.cern.ch"' "${DEPLOYMENT[@]}"
@@ -80,6 +100,12 @@ expect_render_error "extraEnv INDICO_TOKEN is refused" "shared Indico token" \
   --set 'extraEnv[0].name=INDICO_TOKEN' --set 'extraEnv[0].value=x'
 expect_render_error "extraEnv INDICO_<NAME>_TOKEN is refused" "shared Indico token" \
   --set 'extraEnv[0].name=INDICO_CERN_TOKEN' --set 'extraEnv[0].value=x'
+expect_render_error "extraEnv token for a hyphenated instance name is refused" "shared Indico token" \
+  --set 'extraEnv[0].name=INDICO_MY-SITE_TOKEN' --set 'extraEnv[0].value=x'
+expect_render_error "extraEnv token for a lowercase instance name is refused" "shared Indico token" \
+  --set 'extraEnv[0].name=INDICO_cern_TOKEN' --set 'extraEnv[0].value=x'
+expect_contains "other INDICO_ variables are allowed" "name: INDICO_ROOMS_CACHE_DIR" "${DEPLOYMENT[@]}" \
+  --set 'extraEnv[0].name=INDICO_ROOMS_CACHE_DIR' --set 'extraEnv[0].value=/tmp/x'
 
 # pixi + conda-forge runtime.
 expect_contains "pixi.toml pins the chart's appVersion (${APP_VERSION})" "indico-mcp = \"==${APP_VERSION}\"" \
@@ -88,11 +114,36 @@ expect_contains "indicoMcp.version overrides the pin" 'indico-mcp = "==1.2.3"' \
   "${CONFIGMAP[@]}" --set indicoMcp.version=1.2.3
 expect_contains "pixiLockContent is mounted" "pixi.lock: |" "${CONFIGMAP[@]}" \
   --set indicoMcp.pixiLockContent=lock
+expect_contains "pixiLockContent installs --locked" "pixi install --locked --manifest-path" \
+  "${DEPLOYMENT[@]}" --set indicoMcp.pixiLockContent=lock
+expect_absent "no --locked without a lock" "--locked" "${DEPLOYMENT[@]}"
+expect_line "extraPixiDependencies are TOML-quoted" '    "ca-policy-lcg" = "\">=1.0\""' \
+  "${CONFIGMAP[@]}" --set-string 'indicoMcp.extraPixiDependencies.ca-policy-lcg=">=1.0"'
+
+# Non-root on a read-only root filesystem: pixi writes only to the
+# /workspace emptyDir (HOME, so its cache too) and /tmp.
+expect_line "runs as non-root" "            runAsNonRoot: true" "${DEPLOYMENT[@]}"
+expect_line "runs as uid 1000" "            runAsUser: 1000" "${DEPLOYMENT[@]}"
+expect_line "read-only root filesystem" "            readOnlyRootFilesystem: true" "${DEPLOYMENT[@]}"
+expect_line "no privilege escalation" "            allowPrivilegeEscalation: false" "${DEPLOYMENT[@]}"
+expect_line "drops all capabilities" "              - ALL" "${DEPLOYMENT[@]}"
+expect_line "seccomp RuntimeDefault" "              type: RuntimeDefault" "${DEPLOYMENT[@]}"
+expect_line "HOME is the writable workspace" "              value: /workspace" "${DEPLOYMENT[@]}"
+expect_line "/tmp is an emptyDir" "              mountPath: /tmp" "${DEPLOYMENT[@]}"
+expect_line "extraVolumes are rendered" "          name: ca-bundle" "${DEPLOYMENT[@]}" \
+  --set 'extraVolumes[0].name=ca-bundle' --set 'extraVolumes[0].configMap.name=ca'
+expect_line "extraVolumeMounts are rendered" "            - mountPath: /etc/ca" "${DEPLOYMENT[@]}" \
+  --set 'extraVolumeMounts[0].name=ca-bundle' --set 'extraVolumeMounts[0].mountPath=/etc/ca'
+expect_line "helm test pod runs as non-root" "    runAsNonRoot: true" "${TEST_POD[@]}"
+expect_line "helm test pod has a read-only root filesystem" "        readOnlyRootFilesystem: true" \
+  "${TEST_POD[@]}"
 
 # Service and labels: what flux_apps' NetworkPolicy and the AF gateway's
 # http://indico-mcp.mcp.svc.cluster.local:80/mcp expect.
-expect_contains "service is named after the release" "name: indico-mcp" "${SERVICE[@]}"
-expect_contains "service listens on port 80" "port: 80" "${SERVICE[@]}"
+expect_line "service is named after the release" "  name: indico-mcp" "${SERVICE[@]}"
+expect_line "fullnameOverride renames the service" "  name: indico" "${SERVICE[@]}" \
+  --set fullnameOverride=indico
+expect_line "service listens on port 80" "      port: 80" "${SERVICE[@]}"
 expect_contains "service targets the http port" "targetPort: http" "${SERVICE[@]}"
 expect_contains "selector has app.kubernetes.io/name" "app.kubernetes.io/name: indico-mcp" "${SERVICE[@]}"
 expect_contains "selector has app.kubernetes.io/instance" "app.kubernetes.io/instance: indico-mcp" "${SERVICE[@]}"
