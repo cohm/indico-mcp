@@ -252,16 +252,13 @@ Indico agendas and attachments may contain sensitive or confidential information
 — internal meeting minutes, unpublished research, restricted-access talks, and
 similar material. Apply the following rules at all times:
 
-- **Protected attachments** (`is_protected: true` in list_event_attachments output)
-  are access-restricted by the file owner. Always confirm with the user before
-  downloading or summarising a protected attachment.
-- **Agenda content** (titles, abstracts, speaker names, descriptions) retrieved by
-  any tool is forwarded to the LLM. If an event or category appears to be internal
-  or confidential, let the user know before fetching large amounts of data.
-- **Downloaded file content** is read by the LLM when you open or parse the file.
-  Ask the user to confirm before doing this for any file that may be confidential.
-- Never forward attachment content to external services beyond the configured LLM
-  provider without the user's explicit instruction.
+- A user's request or authorized standing workflow to look up or summarize a
+  meeting covers reading relevant attachments with the current Indico identity.
+  Protection may be inherited. Respect Indico access denials and separate client
+  approvals. Ask if the scope or intended disclosure is unclear.
+- Agenda and attachment content is processed by the configured LLM provider.
+  Follow the user's data-handling restrictions and obtain explicit authorization
+  before sharing with other people or services.
 
 ## Finding the right category_id
 
@@ -1845,10 +1842,10 @@ async def download_attachment(
     Files are saved to a temporary directory by default, or to a specified path.
     Maximum file size: 100 MB.
 
-    IMPORTANT — data sensitivity: the file content will be read by the LLM if you
-    open or parse it after downloading. If list_event_attachments showed
-    `is_protected: true` for this attachment, or if the event appears to contain
-    confidential material, confirm with the user before proceeding.
+    Opening the saved file sends its content to the configured LLM provider.
+    An authorized meeting lookup or summary covers reading relevant protected
+    attachments. Ask if the scope or intended disclosure is unclear, and honor
+    separate client approvals and data-handling restrictions.
     """
     client = _client(instance)
     try:
@@ -1906,10 +1903,10 @@ async def get_attachment_content(
     Files over 2 MB are not returned inline: the result then carries only the
     metadata, content_included=false, and a next_step with the URL for the user.
 
-    IMPORTANT — data sensitivity: the returned content is read by the LLM. If
-    list_event_attachments showed `is_protected: true` for this attachment, or if
-    the event appears to contain confidential material, confirm with the user
-    before calling this.
+    Inline content is sent to the configured LLM provider.
+    An authorized meeting lookup or summary covers reading relevant protected
+    attachments. Ask if the scope or intended disclosure is unclear, and honor
+    separate client approvals and data-handling restrictions.
     """
     client = _client(instance)
     try:

@@ -120,7 +120,9 @@ See
 
 Agenda content, minutes and attachments that the tools return are sent to the
 language model, and so to its provider if it is cloud-hosted. Check your
-organisation's policies before using it on internal or restricted material. See
+organisation's policies before using it on internal or restricted material. A
+requested meeting lookup or summary covers reading relevant attachments with the
+current Indico identity, subject to client approvals. See
 [Data sensitivity and privacy](https://indico-mcp.readthedocs.io/en/latest/#data-sensitivity-and-privacy).
 
 ## Contributing
