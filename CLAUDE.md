@@ -44,38 +44,56 @@ src/indico_mcp/
   client.py   IndicoClient: export/api/get/post_form/download, one error helper
   auth.py     IndicoTokenVerifier and the outage-to-503 middleware (HTTP mode)
   config.py   Config/InstanceConfig from INDICO_* environment variables
-  models.py   normalize_* helpers that flatten Indico's export JSON
+  errors.py   error categories and IndicoToolError ("[category] message")
+  limits.py   CallerConcurrencyLimit: concurrent tool calls per caller and in all
+  observability.py  JSON log lines, X-Request-ID binding, access and tool.call lines
+  models.py   normalize_* helpers that flatten Indico's export JSON, and the
+              pydantic result models every tool returns
 tests/
   conftest.py            clears INDICO_* per test, resets server mode, --runslow
   _servers.py            run ASGI apps on loopback ports
   test_*.py              unit tests (respx mocks, FakeClient stand-ins)
   test_http_transport.py HTTP mode end to end against a stand-in Indico
   integration/           live tests against a real Indico (marked slow)
-docs/                    zensical site; pages include README.md sections
+docs/                    zensical site; some pages include README.md sections
 ```
 
 ## Tool registration pattern
 
 Every tool is a module-level `async def` in `server.py`, decorated with
-`@app.tool()`. Its docstring is the tool description the model sees, and its
-`Annotated[..., Field(...)]` parameters become the input schema. Tools get a
-client with `_client(instance)` and turn `IndicoError` into `ValueError` so the
-message reaches the caller:
+`@app.tool(annotations=...)`. Its docstring is the tool description the model
+sees (first line: a one-line summary), and its `Annotated[..., Field(...)]`
+parameters become the input schema, with bounds and formats in the schema
+(`ge`/`le` on `limit`/`offset`, `date`/`time`/`NaiveDatetime` types). Its return
+annotation is a pydantic model from `models.py`, which gives the tool its
+`outputSchema`, `structuredContent` and JSON text block; a list is returned in
+the shared `ListResult[...]` envelope: take `limit`/`offset` with
+`_limit_field`/`_offset_field` and build the envelope with `_page(...)`, which
+cuts the page to `MAX_RESULT_BYTES` and writes the continuation note. Cap any
+upstream read too (`limit=` on the export), so no call fetches without bound.
+Tools get a client with `_client(instance)` and turn an `IndicoError` into a
+categorised tool error with `_tool_error(e)`; a failure the tool finds itself
+raises `IndicoToolError(msg, category=...)` (categories in `errors.py`). The
+caller sees `[category] message`, and the message says what to do next:
 
 ```python
-@app.tool()
+@app.tool(annotations=_reader("Get event details"))
 async def get_event_details(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     instance: Annotated[str | None, _instance_field()] = None,
-) -> dict[str, Any]:
+) -> EventDetails:
     """Get full metadata for an event, including all contributions."""
     client = _client(instance)
     try:
         data = await client.export(f"event/{event_id}", detail="contributions")
     except IndicoError as e:
-        raise ValueError(str(e)) from e
+        raise _tool_error(e) from e
     ...
 ```
+
+`_reader(title)` is the annotation for a read-only tool; a tool that writes
+spells out `ToolAnnotations` with all four hints. `tests/test_tool_contract.py`
+checks every tool's annotations, schemas and description against `tools/list`.
 
 Tag tools that write to local disk with `LOCAL_FILES_TAG` and tools that change
 Indico with `WRITE_TAG`, so HTTP mode and `--read-only` hide them. Add every new
@@ -111,8 +129,9 @@ pixi run pre-commit-install
    behaviour differs by transport.
 2. Add the tool to `server.py` with `@app.tool()` (and a tag if it writes to
    disk or to Indico), and list it in the module docstring.
-3. Document it in the README's tools table (between the `tools` snippet markers,
-   which the docs site includes).
+3. Document it in `docs/tools.md`: a `` ## `name` `` section with its
+   `**Access:**` and `**Modes:**` lines, which `tests/test_docs.py` checks
+   against `tools/list`.
 4. `pixi run test` and `pixi run lint`.
 
 ## Conventions
@@ -130,7 +149,7 @@ pixi run pre-commit-install
 - Reads go through the export API (`/export/<resource>.json`), which needs a
   token with the `read:legacy_api` scope ("Classic API" token types; the
   "Everything" types do not grant it). Writes (`book_room`) need
-  `write:legacy_api`.
+  `write:legacy_api` ("Classic API (write only)") in addition.
 - Some tools call Indico web endpoints (`/category/search`, `/search/api/...`,
   `/category/<id>/info`, attachment downloads), which need `read:everything` for
   protected content.

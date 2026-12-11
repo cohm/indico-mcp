@@ -20,17 +20,19 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 import httpx
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
-from .client import IndicoError
+from .client import IndicoError, refuse_all_cookies
+from .models import user_full_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import TracebackType
 
     from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -76,6 +78,13 @@ class IndicoTokenVerifier(TokenVerifier):
     token's SHA-256 so the raw token is never a dict key. Rejections are not
     cached, so a token the user just re-authorised works immediately.
 
+    A token revoked while its success is cached would keep passing the check,
+    and Indico's refusal would surface only as a tool error inside a 200. So
+    when a tool call finds Indico refusing the token, the server calls
+    ``forget``: the next request is checked afresh and gets the 401 a gateway
+    acts on (AF guide X2). Until a tool call meets the refusal, the cache TTL
+    bounds how long a revoked token still passes the check.
+
     Only a definite refusal from Indico (401/403, or ``null`` user) rejects
     the token. A network error, a 5xx or an unreadable reply raises
     ``IndicoUnavailableError`` instead, which the transport answers with 503:
@@ -96,10 +105,39 @@ class IndicoTokenVerifier(TokenVerifier):
         self._ttl = cache_ttl_seconds
         self._clock = clock
         self._cache: dict[str, _CacheEntry] = {}
+        # One connection pool for every check, open for the server's lifetime
+        # (the lifespan enters this verifier), with an explicit timeout (AF guide X5).
+        self._http: httpx.AsyncClient | None = None
+
+    async def __aenter__(self) -> Self:
+        """Open the HTTP client the token checks share."""
+        # Redirects are not followed, so the token never goes to another host.
+        # Shared by every caller, so it stores no cookies.
+        self._http = httpx.AsyncClient(timeout=10.0, cookies=refuse_all_cookies())
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Close the shared HTTP client."""
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
 
     def get_middleware(self) -> list[Middleware]:
         """Add the middleware that turns an Indico outage into HTTP 503."""
         return [Middleware(_IndicoUnavailableMiddleware), *super().get_middleware()]
+
+    @staticmethod
+    def _key(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def forget(self, token: str) -> None:
+        """Drop ``token``'s cached check, so the next request checks it again."""
+        self._cache.pop(self._key(token), None)
 
     def _prune(self, now: float) -> None:
         for key in [k for k, e in self._cache.items() if e.expires <= now]:
@@ -107,21 +145,23 @@ class IndicoTokenVerifier(TokenVerifier):
 
     async def verify_token(self, token: str) -> AccessToken | None:
         """Return the caller's identity, or None if Indico refuses the token."""
-        key = hashlib.sha256(token.encode()).hexdigest()
+        key = self._key(token)
         now = self._clock()
         self._prune(now)
         if (entry := self._cache.get(key)) is not None:
             return entry.access
 
+        if self._http is None:
+            msg = "IndicoTokenVerifier is not open: enter it (the server lifespan does)"
+            raise RuntimeError(msg)
         try:
-            async with httpx.AsyncClient(timeout=10.0) as http:
-                resp = await http.get(
-                    self._user_url,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/json",
-                    },
-                )
+            resp = await self._http.get(
+                self._user_url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
         except httpx.RequestError as exc:
             msg = f"Network error verifying token at {self._user_url}: {exc}"
             raise IndicoUnavailableError(msg) from exc
@@ -165,7 +205,7 @@ class IndicoTokenVerifier(TokenVerifier):
             client_id="indico",
             scopes=[],
             subject=str(user["id"]),
-            claims={"email": user.get("email")},
+            claims={"email": user.get("email"), "name": user_full_name(user)},
         )
         self._cache[key] = _CacheEntry(access=access, expires=now + self._ttl)
         return access

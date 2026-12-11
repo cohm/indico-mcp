@@ -1,4 +1,5 @@
 import re
+from datetime import date
 from typing import Any
 
 import httpx
@@ -38,32 +39,47 @@ async def test_server_starts_and_registers_documented_tools(monkeypatch):
     documented = set(re.findall(r"^  (\w+)\s+—", server.__doc__, re.MULTILINE))
     # stdio is the default transport; HTTP-only tools stay hidden here.
     assert registered == documented - {"get_attachment_content"}
-    assert instances.data == {"default": "default", "instances": ["default"]}
+    assert instances.structured_content == {
+        "default": "default",
+        "instances": ["default"],
+    }
 
 
 async def test_get_event_contributions_pagination(monkeypatch):
     contribs = [{"id": i, "title": f"Talk {i}"} for i in range(5)]
     use_fake(monkeypatch, {"results": [{"id": "1", "contributions": contribs}]})
 
-    page = await server.get_event_contributions(1, limit=2, offset=2)
-    assert [c["id"] for c in page["items"]] == [2, 3]
-    assert page["pagination"] == {
+    page = (await server.get_event_contributions(1, limit=2, offset=2)).model_dump(
+        mode="json"
+    )
+    assert [c["id"] for c in page.pop("items")] == [2, 3]
+    assert page == {
         "total": 5,
-        "returned": 2,
-        "limit": 2,
         "offset": 2,
-        "has_more": True,
+        "truncated": True,
         "next_offset": 4,
+        "note": "Showing 2 of 5 contributions (offset=2). Pass offset=4 to see more.",
     }
 
     last = await server.get_event_contributions(1, limit=2, offset=4)
-    assert last["pagination"]["has_more"] is False
-    assert last["pagination"]["next_offset"] is None
+    assert [c.id for c in last.items] == [4]
+    assert last.truncated is False
+    assert last.next_offset is None
+
+
+async def test_get_event_contributions_offset_past_the_end_is_empty(monkeypatch):
+    contribs = [{"id": i, "title": f"Talk {i}"} for i in range(5)]
+    use_fake(monkeypatch, {"results": [{"id": "1", "contributions": contribs}]})
+
+    page = await server.get_event_contributions(1, limit=2, offset=9)
+
+    assert page.items == []
+    assert (page.total, page.offset, page.truncated) == (5, 9, False)
 
 
 async def test_get_event_details_not_found(monkeypatch):
     use_fake(monkeypatch, {"results": []})
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(ToolError, match="not found"):
         await server.get_event_details(1)
 
 
@@ -82,26 +98,95 @@ async def test_get_category_contributions_annotates_event(monkeypatch):
             ],
         },
     )
-    result = await server.get_category_contributions(5, limit=9999)
-    assert result == [
-        {
-            "id": 1,
-            "title": "Talk",
-            "event_id": "7",
-            "event_title": "Seminar",
-            "event_start": "2026-01-02",
-        }
-    ]
+    result = await server.get_category_contributions(5, limit=200)
+    assert result.model_dump(mode="json") == {
+        "items": [
+            {
+                "id": 1,
+                "title": "Talk",
+                "event_id": 7,
+                "event_title": "Seminar",
+                "event_start": "2026-01-02",
+            }
+        ],
+        "total": 1,
+        "offset": 0,
+        "truncated": False,
+    }
     resource, params = fake.calls[0]
     assert resource == "categ/5"
     assert params["detail"] == "contributions"
-    assert params["limit"] == 500
+    # Events are read in batches; limit counts contributions.
+    assert (params["limit"], params["offset"]) == (server._CATEGORY_EVENT_BATCH, 0)
 
 
 async def test_get_category_contributions_explains_missing_scope(monkeypatch):
-    use_fake(monkeypatch, {"count": 3, "results": [{"id": "7", "contributions": []}]})
-    with pytest.raises(ValueError, match="legacy_api"):
+    # Events without a contributions list at all: the detail was withheld.
+    use_fake(monkeypatch, {"count": 3, "results": [{"id": "7"}]})
+    with pytest.raises(ToolError, match="legacy_api"):
         await server.get_category_contributions(5)
+
+
+async def test_get_category_contributions_of_talkless_events_is_empty(monkeypatch):
+    # Events whose contribution lists are empty simply have no talks.
+    use_fake(monkeypatch, {"count": 1, "results": [{"id": "7", "contributions": []}]})
+    page = await server.get_category_contributions(5)
+    assert page.items == []
+    assert page.note is not None
+    assert "no contributions" in page.note
+    assert "get_event_details" in page.note
+
+
+async def test_browse_category_does_not_list_the_category_itself(monkeypatch):
+    use_fake(
+        monkeypatch,
+        {
+            "count": 3,
+            "results": [
+                {"id": "1", "categoryId": 5, "category": "Leaf"},
+                {"id": "2", "categoryId": 5, "category": "Leaf"},
+                {"id": "3", "categoryId": 6, "category": "Child"},
+            ],
+        },
+    )
+    page = await server.browse_category(5)
+    assert [c.id for c in page.items] == [6]
+
+
+async def test_browse_category_of_a_leaf_lists_nothing(monkeypatch):
+    use_fake(
+        monkeypatch,
+        {"count": 1, "results": [{"id": "1", "categoryId": 5, "category": "Leaf"}]},
+    )
+    page = await server.browse_category(5)
+    assert page.items == []
+    assert page.note is not None
+    assert "search_category_events" in page.note
+
+
+async def test_stdio_list_room_locations_without_any_gives_a_next_step(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
+    async with Client(server.app) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.structured_content["locations"] == []
+    assert "discover_rooms" in result.structured_content["next_step"]
+
+
+async def test_an_empty_rooms_cache_does_not_hide_configured_locations(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Main Building")
+    monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
+    (tmp_path / "default_rooms.json").write_text(
+        '{"instance": "default", "updated": "2026-01-01", "locations": {}}'
+    )
+    async with Client(server.app) as c:
+        result = await c.call_tool("list_room_locations", {})
+    assert result.structured_content["locations"] == ["Main Building"]
 
 
 async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
@@ -130,8 +215,8 @@ async def test_read_only_list_room_locations_gives_a_next_step(monkeypatch, tmp_
     server.set_read_only(True)
     async with Client(server.app) as c:
         result = await c.call_tool("list_room_locations", {})
-    assert result.data["locations"] == []
-    assert "discover_rooms" not in result.data["next_step"]
+    assert result.structured_content["locations"] == []
+    assert "discover_rooms" not in result.structured_content["next_step"]
 
 
 async def test_stdio_book_room_keeps_booked_for(monkeypatch):
@@ -155,6 +240,8 @@ async def test_read_only_stdio_returns_attachments_inline(monkeypatch):
     async with Client(server.app) as c:
         result = await c.call_tool("get_attachment_content", {"download_url": url})
     assert result.structured_content["content_included"] is True
+    # Absent rather than null when there is nothing to do instead.
+    assert "next_step" not in result.structured_content
     assert route.calls.last.request.headers["Authorization"] == "Bearer indp_mine"
 
 
@@ -251,14 +338,13 @@ async def test_find_events_by_title_uses_title_search_then_event_export():
 
     result = await server.find_events_by_title("ICHEP 2024", limit=5)
 
-    assert [(e["id"], e["category_id"]) for e in result["items"]] == [
-        ("2", 6725),
-        ("1", 7),
-    ]
-    assert result["truncated"] is False
-    assert result["note"] is None
+    assert [(e.id, e.category_id) for e in result.items] == [(2, 6725), (1, 7)]
+    assert result.truncated is False
+    assert result.note is None
+    # One match more than the limit tells a full last page from a truncated one.
     assert dict(search.calls.last.request.url.params) == {
-        "limit": "5",
+        "limit": "6",
+        "offset": "0",
         "order": "start",
         "descending": "yes",
     }
@@ -281,13 +367,13 @@ async def test_find_events_by_title_applies_dates_via_event_export():
 
     result = await server.find_events_by_title(
         "ICHEP",
-        from_date="2024-01-01",
-        to_date="2024-12-31",
+        from_date=date(2024, 1, 1),
+        to_date=date(2024, 12, 31),
         limit=1,
     )
 
-    assert [e["id"] for e in result["items"]] == ["2"]
-    assert result["truncated"] is False
+    assert [e.id for e in result.items] == [2]
+    assert result.truncated is False
     assert search.calls.last.request.url.params["limit"] == "100"
     assert dict(details.calls.last.request.url.params) == {
         "from": "2024-01-01",
@@ -301,7 +387,7 @@ async def test_find_events_by_title_no_matches():
     respx.get(f"{BASE}/export/event/search/nothing.json").mock(
         return_value=export_result([])
     )
-    assert (await server.find_events_by_title("nothing"))["items"] == []
+    assert (await server.find_events_by_title("nothing")).items == []
     assert len(respx.calls) == 1
 
 
@@ -325,8 +411,9 @@ async def test_search_events_by_keyword_uses_search_api_pages():
 
     result = await server.search_events_by_keyword("higgs", limit=3)
 
-    assert [e["id"] for e in result["items"]] == ["11", "12", "13"]
-    assert result["truncated"] is False
+    assert [e.id for e in result.items] == [11, 12, 13]
+    # The search API reports 4 matches in all.
+    assert (result.total, result.truncated, result.next_offset) == (4, True, 3)
     assert [dict(c.request.url.params) for c in search.calls] == [
         {"q": "higgs", "type": "event", "page": "1"},
         {"q": "higgs", "type": "event", "page": "2"},
@@ -347,8 +434,8 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
 
     result = await server.search_events_by_keyword("higgs", limit=2)
 
-    assert [e["id"] for e in result["items"]] == ["5"]
-    assert legacy.calls.last.request.url.params["limit"] == "2"
+    assert [e.id for e in result.items] == [5]
+    assert legacy.calls.last.request.url.params["limit"] == "3"
 
 
 @respx.mock
@@ -356,7 +443,7 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
 @pytest.mark.usefixtures("http_client")
 async def test_search_events_by_keyword_other_errors_are_raised(status):
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
-    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+    with pytest.raises(ToolError) as exc:
         await server.search_events_by_keyword("higgs")
     # Assert on the status, not the client's wording of the message.
     assert isinstance(exc.value.__cause__, IndicoError)
@@ -384,7 +471,8 @@ async def test_list_category_info_uses_category_info_endpoint():
         )
     )
 
-    assert await server.list_category_info(6725) == {
+    info = await server.list_category_info(6725)
+    assert info.model_dump(mode="json") == {
         "id": 6725,
         "title": "Conferences",
         "parent_id": 6741,
@@ -400,8 +488,9 @@ async def test_list_category_info_falls_back_to_export_on_405():
 
     info = await server.list_category_info(6725)
 
-    assert info["id"] == 6725
-    assert "not available" in info["note"]
+    assert info.id == 6725
+    assert info.event_count == 0
+    assert "not available" in (info.note or "")
 
 
 @respx.mock
@@ -410,7 +499,7 @@ async def test_list_category_info_missing_category_is_an_error():
     # On Indico 3.3 the route exists, so a 404 means the category does not.
     respx.get(f"{BASE}/category/99999999/info").mock(return_value=httpx.Response(404))
     with pytest.raises(
-        ValueError, match="Category 99999999 not found; use search_categories"
+        ToolError, match="Category 99999999 not found; use search_categories"
     ):
         await server.list_category_info(99999999)
     assert len(respx.calls) == 1
@@ -422,7 +511,7 @@ async def test_list_category_info_refusal_is_an_error():
     # The export fallback would report a protected category as empty.
     respx.get(f"{BASE}/category/6733/info").mock(return_value=httpx.Response(403))
     with pytest.raises(
-        ValueError, match="Category 6733 is protected or the token lacks access"
+        ToolError, match="Category 6733 is protected or the token lacks access"
     ):
         await server.list_category_info(6733)
     assert len(respx.calls) == 1
@@ -440,7 +529,7 @@ async def test_list_category_info_login_page_is_an_error():
             headers={"content-type": "text/html"},
         )
     )
-    with pytest.raises(ValueError, match="HTML"):
+    with pytest.raises(ToolError, match="HTML"):
         await server.list_category_info(6733)
 
 
@@ -452,7 +541,7 @@ async def test_search_events_by_keyword_refused_twice_is_an_error():
     respx.get(f"{BASE}/export/event/search/higgs.json").mock(
         return_value=httpx.Response(403)
     )
-    with pytest.raises(ValueError) as exc:  # noqa: PT011 -- the cause's status is checked below
+    with pytest.raises(ToolError) as exc:
         await server.search_events_by_keyword("higgs")
     assert isinstance(exc.value.__cause__, IndicoError)
     assert exc.value.__cause__.status_code == 403
@@ -472,12 +561,12 @@ async def test_find_events_by_title_announces_full_date_window():
     )
 
     result = await server.find_events_by_title(
-        "meeting", from_date="2010-01-01", to_date="2010-12-31"
+        "meeting", from_date=date(2010, 1, 1), to_date=date(2010, 12, 31)
     )
 
-    assert [e["id"] for e in result["items"]] == ["1"]
-    assert result["truncated"] is True
-    assert "100 most recent" in result["note"]
+    assert [e.id for e in result.items] == [1]
+    assert result.truncated is True
+    assert "100 most recent" in (result.note or "")
 
 
 @respx.mock
@@ -501,9 +590,9 @@ async def test_search_events_by_keyword_page_cap():
     result = await server.search_events_by_keyword("higgs", limit=50)
 
     assert search.call_count == server._MAX_SEARCH_PAGES
-    assert len(result["items"]) == server._MAX_SEARCH_PAGES
-    assert result["truncated"] is True
-    assert "search pages" in result["note"]
+    assert len(result.items) == server._MAX_SEARCH_PAGES
+    assert result.truncated is True
+    assert "search pages" in (result.note or "")
 
 
 @respx.mock
@@ -538,4 +627,19 @@ async def test_search_events_by_keyword_empty_pages_stop_at_cap():
     result = await server.search_events_by_keyword("higgs")
 
     assert search.call_count == server._MAX_SEARCH_PAGES
-    assert result["items"] == []
+    assert result.items == []
+
+
+async def test_no_text_names_a_classic_api_read_and_write_scope(monkeypatch):
+    # Indico's scopes are "Classic API (read only)" and "Classic API (write
+    # only)"; booking needs both.
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.set_read_only(False)
+    async with Client(server.app) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+        instructions = c.instructions or ""
+    texts = [instructions, *(t.description or "" for t in tools.values())]
+    assert not [t for t in texts if "read and write" in t]
+    booking = tools["book_room"].description or ""
+    assert "write:legacy_api" in booking
+    assert "read:legacy_api" in booking

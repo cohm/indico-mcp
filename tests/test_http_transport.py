@@ -9,32 +9,40 @@ Nothing inside the indico-mcp process is patched.
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import re
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import pytest
 import respx
 from _servers import free_port, serve
 from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from indico_mcp import server
+from indico_mcp import observability, server
+from indico_mcp.auth import IndicoTokenVerifier
 from indico_mcp.client import IndicoClient
 from indico_mcp.config import Config, InstanceConfig
+from indico_mcp.limits import CallerConcurrencyLimit
 
 GOOD = "good-token"
 DOWN = "indico-is-down"
 MAINTENANCE = "indico-serves-a-maintenance-page"
 PDF_BYTES = b"%PDF-1.4 fake slides"
 REFUSED_EVENT = "13"
+SCOPE_EVENT = "14"
+HELD_EVENT = "21"
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -57,6 +65,11 @@ class FakeIndico:
     # (event_id, Authorization header) for every export request.
     export_seen: list[tuple[str, str | None]] = field(default_factory=list)
     download_auth: list[str | None] = field(default_factory=list)
+    # Tokens Indico has revoked since they were issued.
+    revoked: set[str] = field(default_factory=set)
+    # Exports of HELD_EVENT wait for this; held counts the requests waiting.
+    release: threading.Event = field(default_factory=threading.Event)
+    held: int = 0
 
 
 @pytest.fixture
@@ -67,6 +80,8 @@ def fake_indico() -> Iterator[FakeIndico]:
     async def api_user(request: Request) -> Response:
         state.user_lookups += 1
         auth = request.headers.get("authorization", "")
+        if auth.removeprefix("Bearer ") in state.revoked:
+            return JSONResponse({"error": "invalid_token"}, status_code=401)
         if auth == f"Bearer {GOOD}":
             return JSONResponse(
                 {
@@ -81,7 +96,8 @@ def fake_indico() -> Iterator[FakeIndico]:
             return Response(status_code=503)
         if auth == f"Bearer {MAINTENANCE}":
             return Response("<html>maintenance</html>", media_type="text/html")
-        if (m := re.fullmatch(r"Bearer tok(\d+)", auth)) is not None:
+        # tok<N> and tok<N>-<anything> are tokens of Indico user N.
+        if (m := re.fullmatch(r"Bearer tok(\d+)(?:-\w+)?", auth)) is not None:
             return JSONResponse(
                 {
                     "id": int(m[1]),
@@ -101,6 +117,11 @@ def fake_indico() -> Iterator[FakeIndico]:
                 {"error": "invalid_token", "error_description": "revoked"},
                 status_code=400,
             )
+        if request.path_params["event_id"] == SCOPE_EVENT:
+            return JSONResponse({"error": "insufficient_scope"}, status_code=400)
+        if request.path_params["event_id"] == HELD_EVENT:
+            state.held += 1
+            await asyncio.to_thread(state.release.wait, 10)
         # Yield so that concurrent callers' requests interleave here.
         await asyncio.sleep(0.01)
         state.export_seen.append(
@@ -124,6 +145,12 @@ def fake_indico() -> Iterator[FakeIndico]:
             }
         )
 
+    async def export_probe(request: Request) -> Response:
+        auth = request.headers.get("authorization", "")
+        if auth.removeprefix("Bearer ") in state.revoked:
+            return JSONResponse({"error": "invalid_token"}, status_code=400)
+        return JSONResponse({"count": 0, "results": []})
+
     async def attachment(request: Request) -> Response:
         state.download_auth.append(request.headers.get("authorization"))
         name = request.path_params["name"]
@@ -142,6 +169,7 @@ def fake_indico() -> Iterator[FakeIndico]:
         routes=[
             Route("/api/user/", api_user),
             Route("/export/event/{event_id}.json", export_event),
+            Route("/export/categ/0.json", export_probe),
             Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
         ]
     )
@@ -154,7 +182,7 @@ def indico_mcp_url(monkeypatch, fake_indico) -> Iterator[str]:
     monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 
@@ -165,7 +193,7 @@ def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
     server.set_read_only(True)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 
@@ -213,7 +241,7 @@ async def test_malformed_token_check_reply_is_503_not_500(indico_mcp_url, caplog
 async def test_tool_call_uses_the_callers_own_token(indico_mcp_url, fake_indico):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("get_event_details", {"event_id": 42})
-    assert result.data["title"] == "Weekly meeting"
+    assert result.structured_content["title"] == "Weekly meeting"
     assert fake_indico.export_auth == [f"Bearer {GOOD}"]
 
 
@@ -247,6 +275,29 @@ async def test_concurrent_callers_each_reach_indico_with_their_own_token(
         auth == f"Bearer tok{int(event_id) - 100}"
         for event_id, auth in fake_indico.export_seen
     )
+
+
+async def test_concurrency_is_bounded_per_indico_user_not_per_token(
+    indico_mcp_url, fake_indico
+):
+    # Two tokens of user 1 share one bucket; user 2 has their own (AF guide B3).
+    [limit] = [
+        m for m in server.app.middleware if isinstance(m, CallerConcurrencyLimit)
+    ]
+
+    async def one(token: str) -> None:
+        async with Client(f"{indico_mcp_url}/mcp", auth=token) as c:
+            await c.call_tool("get_event_details", {"event_id": int(HELD_EVENT)})
+
+    calls = [asyncio.create_task(one(t)) for t in ("tok1-a", "tok1-b", "tok2")]
+    try:
+        async with asyncio.timeout(10):
+            while fake_indico.held < 3:
+                await asyncio.sleep(0.01)
+        assert limit.active_callers() == 2
+    finally:
+        fake_indico.release.set()
+        await asyncio.gather(*calls)
 
 
 async def test_healthz_needs_no_token(indico_mcp_url):
@@ -341,10 +392,9 @@ async def test_get_attachment_content_returns_the_file_inline(
     assert result.structured_content == {
         "filename": "slides.pdf",
         "content_type": "application/pdf",
-        "size": len(PDF_BYTES),
+        "size_bytes": len(PDF_BYTES),
         "url": url,
         "content_included": True,
-        "next_step": None,
     }
     [block] = [b for b in result.content if b.type == "resource"]
     assert block.resource.mime_type == "application/pdf"
@@ -357,7 +407,7 @@ async def test_get_attachment_content_declares_an_object_output_schema(indico_mc
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "get_attachment_content"]
     assert tool.output_schema["type"] == "object"
-    assert {"filename", "content_type", "size", "url"} <= set(
+    assert {"filename", "content_type", "size_bytes", "url"} <= set(
         tool.output_schema["properties"]
     )
 
@@ -381,7 +431,7 @@ async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and
         "application/pdf",
         url,
     )
-    assert meta["size"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
+    assert meta["size_bytes"] == server.HTTP_MAX_ATTACHMENT_BYTES + 1
     assert url in meta["next_step"]
     assert [b.type for b in result.content] == ["text"]
 
@@ -398,10 +448,10 @@ async def test_http_mode_never_reads_a_rooms_cache_file(
     monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Configured Site")
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
             result = await c.call_tool("list_room_locations", {})
-    assert result.data == {"locations": ["Configured Site"]}
+    assert result.structured_content == {"locations": ["Configured Site"]}
 
 
 # --- no text names a tool the caller cannot see ------------------------------
@@ -438,9 +488,9 @@ async def test_list_room_locations_without_configuration_gives_a_next_step(
     # tool must still answer, without pointing at a tool the caller cannot see.
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         result = await c.call_tool("list_room_locations", {})
-    assert result.data["locations"] == []
-    assert "INDICO_ROOM_LOCATIONS" in result.data["next_step"]
-    assert "search_rooms" in result.data["next_step"]
+    assert result.structured_content["locations"] == []
+    assert "INDICO_ROOM_LOCATIONS" in result.structured_content["next_step"]
+    assert "search_rooms" in result.structured_content["next_step"]
 
 
 async def test_search_rooms_without_location_names_the_location_argument(
@@ -477,3 +527,204 @@ async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
     assert "booked_for" not in tool.input_schema["properties"]
     assert result.is_error
     assert "booked_for" in result.content[0].text
+
+
+async def test_a_token_indico_refuses_mid_call_is_rejected_on_the_next_request(
+    indico_mcp_url, fake_indico
+):
+    # The token check is cached, so a token revoked after it passed reaches
+    # a tool, and Indico refuses it there. The refusal evicts the cached
+    # check, so the next request gets the 401 a gateway acts on (AF guide X2),
+    # not another tool error inside a 200.
+    async with Client(f"{indico_mcp_url}/mcp", auth="tok5") as c:
+        await c.call_tool("get_event_details", {"event_id": 42})
+        lookups = fake_indico.user_lookups
+        fake_indico.revoked.add("tok5")
+        result = await c.call_tool(
+            "get_event_details", {"event_id": int(REFUSED_EVENT)}, raise_on_error=False
+        )
+    assert result.is_error
+    assert result.content[0].text.startswith("[token_rejected] ")
+    assert fake_indico.user_lookups == lookups  # served from the cache until now
+
+    resp = await _post_initialize(indico_mcp_url, "tok5")
+    assert resp.status_code == 401
+    assert fake_indico.user_lookups == lookups + 1
+
+
+async def test_a_scope_refusal_mid_call_keeps_the_cached_check(
+    indico_mcp_url, fake_indico
+):
+    # Insufficient scope is not a dead token: the broker must not drop it.
+    async with Client(f"{indico_mcp_url}/mcp", auth="tok6") as c:
+        result = await c.call_tool(
+            "get_event_details", {"event_id": int(SCOPE_EVENT)}, raise_on_error=False
+        )
+    assert result.content[0].text.startswith("[insufficient_scope] ")
+    lookups = fake_indico.user_lookups
+    assert (await _post_initialize(indico_mcp_url, "tok6")).status_code == 200
+    assert fake_indico.user_lookups == lookups
+
+
+# --- whoami -------------------------------------------------------------------
+
+
+async def test_whoami_reuses_the_verified_identity(indico_mcp_url, fake_indico):
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        lookups = fake_indico.user_lookups
+        result = await c.call_tool("whoami", {})
+    assert result.structured_content == {
+        "instance": "default",
+        "base_url": fake_indico.url,
+        "token_source": "bearer",
+        "user_id": "7",
+        "name": "U User",
+        "email": "u@example.org",
+        "export_api": "ok",
+    }
+    assert GOOD not in result.content[0].text
+    # The identity comes from the cached token check, not another lookup.
+    assert fake_indico.user_lookups == lookups
+
+
+async def test_whoami_finding_the_token_revoked_evicts_it(indico_mcp_url, fake_indico):
+    assert (await _post_initialize(indico_mcp_url, "tok8")).status_code == 200
+    fake_indico.revoked.add("tok8")
+    # One bare tools/call: a Client would follow it with requests of its own,
+    # which the eviction already answers with 401.
+    headers = {**MCP_HEADERS, "Authorization": "Bearer tok8"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "whoami", "arguments": {}},
+    }
+    async with httpx.AsyncClient() as http:
+        resp = await http.post(f"{indico_mcp_url}/mcp", json=call, headers=headers)
+    assert resp.status_code == 200
+    [data] = [line[5:] for line in resp.text.splitlines() if line.startswith("data:")]
+    result = json.loads(data)["result"]["structuredContent"]
+    assert result["export_api"] == "token_rejected"
+    assert "re-authorise" in result["next_step"]
+    assert (await _post_initialize(indico_mcp_url, "tok8")).status_code == 401
+
+
+# --- logging (AF guide L1, L2, U3) --------------------------------------------
+
+
+def _entries(buffer: io.StringIO) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in buffer.getvalue().splitlines()]
+
+
+async def _call_with_request_id(
+    url: str, tool: str, args: dict[str, Any], request_id: str
+) -> None:
+    transport = StreamableHttpTransport(
+        f"{url}/mcp", headers={"X-Request-ID": request_id}, auth=GOOD
+    )
+    async with Client(transport) as c:
+        await c.call_tool(tool, args, raise_on_error=False)
+
+
+async def test_a_tool_call_writes_one_tool_call_line(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-1"
+    )
+    [line] = [e for e in _entries(json_log) if e["event"] == "tool.call"]
+    assert line["request_id"] == "r-1"
+    assert (line["tool"], line["subject"], line["outcome"]) == (
+        "get_event_details",
+        "7",
+        "success",
+    )
+    assert isinstance(line["duration_ms"], float)
+    assert {"timestamp", "level", "logger"} <= set(line)
+    assert "error_category" not in line
+
+
+async def test_a_failed_tool_call_logs_its_category(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": int(SCOPE_EVENT)}, "r-2"
+    )
+    [line] = [e for e in _entries(json_log) if e["event"] == "tool.call"]
+    assert (line["outcome"], line["error_category"]) == ("error", "insufficient_scope")
+
+
+async def test_the_request_id_reaches_every_line_of_the_request(
+    indico_mcp_url, json_log
+):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-3"
+    )
+    entries = _entries(json_log)
+    events = {e["event"] for e in entries}
+    # The server's own lines: one for the tool call, one per HTTP request.
+    assert {"tool.call", "http.request"} <= events
+    assert {e.get("request_id") for e in entries} == {"r-3"}
+
+
+async def test_no_log_line_ever_carries_the_token(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-4"
+    )
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": int(REFUSED_EVENT)}, "r-5"
+    )
+    await _post_initialize(indico_mcp_url, "revoked-token")
+    text = json_log.getvalue()
+    assert text
+    assert GOOD not in text
+    assert "revoked-token" not in text
+
+
+async def test_no_log_line_ever_carries_the_arguments(indico_mcp_url, json_log):
+    # Even with every library at DEBUG beforehand (as FASTMCP_LOG_LEVEL=DEBUG
+    # sets fastmcp's) and the root raised to DEBUG afterwards, neither the
+    # MCP layers' argument dumps nor httpx's Indico URLs reach the log.
+    for name in ("fastmcp", "mcp", "httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    observability.configure_logging(json_log)
+    logging.getLogger().setLevel(logging.DEBUG)
+    query = "zebra-quokka-7731"
+    await _call_with_request_id(
+        indico_mcp_url, "search_categories", {"query": query}, "r-6"
+    )
+    text = json_log.getvalue()
+    assert '"tool.call"' in text
+    assert query not in text
+
+
+async def test_a_successful_health_probe_writes_no_line(indico_mcp_url, json_log):
+    async with httpx.AsyncClient() as http:
+        for _ in range(3):
+            await http.get(f"{indico_mcp_url}/healthz")
+    # The test's own client logs its requests through httpx; the server must not.
+    server_lines = [e for e in _entries(json_log) if e["logger"] != "httpx"]
+    assert not [e for e in server_lines if "/healthz" in json.dumps(e)]
+
+
+async def test_the_server_lifespan_opens_and_closes_the_verifiers_client(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.configure_http_mode(Config())
+    verifier = server.app.auth
+    assert isinstance(verifier, IndicoTokenVerifier)
+    async with server.lifespan(server.app):
+        http = verifier._http
+        assert http is not None
+        assert not http.is_closed
+    assert http.is_closed
+
+
+async def test_the_token_checks_lines_carry_the_request_id(indico_mcp_url, json_log):
+    headers = {
+        **MCP_HEADERS,
+        "Authorization": "Bearer revoked-token",
+        "X-Request-ID": "r-6",
+    }
+    async with httpx.AsyncClient() as http:
+        resp = await http.post(
+            f"{indico_mcp_url}/mcp", json=INITIALIZE, headers=headers
+        )
+    assert resp.status_code == 401
+    [refusal] = [e for e in _entries(json_log) if e["logger"] == "indico_mcp.auth"]
+    assert refusal["request_id"] == "r-6"

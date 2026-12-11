@@ -239,7 +239,28 @@ async def test_download_reads_only_the_start_of_a_large_error_body(client):
     with pytest.raises(IndicoError, match="HTTP 500") as exc:
         await client.download(f"{BASE}/f", max_size=10)
     assert exc.value.status_code == 500
-    assert body.read <= 64  # 64 KiB of 1 KiB chunks
+    assert body.read <= 256  # 256 KiB of 1 KiB chunks
+
+
+@respx.mock
+async def test_download_finds_an_oauth_error_near_the_end_of_a_large_page(client):
+    # indico.cern.ch's export error page is ~95 KB, with "OAuth error: ..."
+    # at ~92 KB: the bounded read must still reach it.
+    padding = "<p>" + "x" * 92_000 + "</p>"
+    html = (
+        f"<html><body>{padding}<p>OAuth error: invalid_token: "
+        f"The access token provided is expired</p>{'y' * 2_500}</body></html>"
+    )
+    assert 94_000 < len(html) < 96_000
+    respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(
+            400, text=html, headers={"content-type": "text/html; charset=utf-8"}
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.download(f"{BASE}/export/event/1.json")
+    assert exc.value.category == "token_rejected"
+    assert "expired" in str(exc.value)
 
 
 @respx.mock
@@ -585,3 +606,249 @@ async def test_an_unknown_scope_is_named_verbatim(client, resp):
     )
     with pytest.raises(IndicoError, match="'read:everything' scope"):
         client._raise_for_indico_error(resp, "event 1", scope="read:everything")
+
+
+# --- error categories (AF guide E2, E3) ---------------------------------------
+
+
+def _with_request(resp: httpx.Response, *, token: bool = True) -> httpx.Response:
+    headers = {"Authorization": "Bearer secret"} if token else {}
+    resp.request = httpx.Request("GET", f"{BASE}/export/event/1.json", headers=headers)
+    return resp
+
+
+@pytest.mark.parametrize(
+    ("resp", "token", "category"),
+    [
+        pytest.param(
+            _oauth_error_page("invalid_token", "x"),
+            True,
+            "token_rejected",
+            id="oauth-invalid",
+        ),
+        pytest.param(
+            httpx.Response(400, json={"error": "insufficient_scope"}),
+            True,
+            "insufficient_scope",
+            id="oauth-scope",
+        ),
+        pytest.param(httpx.Response(401), True, "token_rejected", id="401-token"),
+        pytest.param(httpx.Response(401), False, "auth_required", id="401-anon"),
+        pytest.param(httpx.Response(403), True, "forbidden", id="403-token"),
+        pytest.param(httpx.Response(403), False, "auth_required", id="403-anon"),
+        pytest.param(httpx.Response(404), True, "not_found", id="404"),
+        pytest.param(httpx.Response(405), True, "not_found", id="405"),
+        pytest.param(httpx.Response(400), True, "invalid_argument", id="400"),
+        pytest.param(httpx.Response(429), True, "rate_limited", id="429"),
+        pytest.param(httpx.Response(500), True, "upstream_error", id="500"),
+        pytest.param(httpx.Response(503), True, "upstream_unavailable", id="503"),
+        pytest.param(httpx.Response(418), True, "upstream_error", id="418"),
+        pytest.param(
+            httpx.Response(200, text="<html/>", headers={"content-type": "text/html"}),
+            False,
+            "auth_required",
+            id="html-anon",
+        ),
+        pytest.param(
+            httpx.Response(200, text="<html/>", headers={"content-type": "text/html"}),
+            True,
+            "insufficient_scope",
+            id="html-token",
+        ),
+    ],
+)
+async def test_every_indico_error_carries_a_category(client, resp, token, category):
+    with pytest.raises(IndicoError) as exc:
+        client._raise_for_indico_error(
+            _with_request(resp, token=token), "event 1", scope="read:legacy_api"
+        )
+    assert exc.value.category == category
+
+
+def test_an_indico_error_defaults_to_upstream_error():
+    assert IndicoError("x").category == "upstream_error"
+
+
+async def test_a_403_with_a_token_gets_the_token_fix_hint():
+    # The token may be fine and the user lack access, or the token may be the
+    # wrong kind; the caller needs the fix for the second case too.
+    c = IndicoClient(
+        InstanceConfig(name="default", base_url=BASE, token="secret"),
+        credential_hint="Re-link your Indico account.",
+    )
+    try:
+        with pytest.raises(IndicoError) as exc:
+            c._raise_for_indico_error(
+                _with_request(httpx.Response(403)), "event 1", scope="read:legacy_api"
+            )
+    finally:
+        await c.aclose()
+    assert str(exc.value).endswith("Re-link your Indico account.")
+    assert "Repeating the call will not help" in str(exc.value)
+
+
+@pytest.mark.parametrize("status", [429, 502, 503, 504])
+async def test_transient_statuses_say_the_call_may_be_retried(client, status):
+    with pytest.raises(IndicoError, match="retry") as exc:
+        client._raise_for_indico_error(_with_request(httpx.Response(status)), "event 1")
+    assert exc.value.status_code == status
+
+
+async def test_rate_limit_names_indicos_retry_after(client):
+    resp = _with_request(httpx.Response(429, headers={"retry-after": "30"}))
+    with pytest.raises(IndicoError, match="30 seconds"):
+        client._raise_for_indico_error(resp, "event 1")
+
+
+@respx.mock
+@pytest.mark.parametrize(("method", "url", "call"), REQUEST_PATHS)
+async def test_every_path_classifies_a_network_error_as_transient(
+    client, method, url, call, monkeypatch
+):
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    respx.route(method=method, url=url).mock(side_effect=httpx.ConnectError("boom"))
+    with pytest.raises(IndicoError, match="retry") as exc:
+        await call(client)
+    assert exc.value.category == "upstream_unavailable"
+
+
+@respx.mock
+async def test_a_timeout_is_classified_as_transient(client, monkeypatch):
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    respx.get(f"{BASE}/export/event/1.json").mock(side_effect=httpx.ReadTimeout(""))
+    with pytest.raises(IndicoError, match="ReadTimeout") as exc:
+        await client.export("event/1")
+    assert exc.value.category == "upstream_unavailable"
+
+
+# --- one bounded retry for reads (AF guide E3) --------------------------------
+
+READ_PATHS = [p for p in REQUEST_PATHS if p.id in {"export", "api", "get"}]
+
+
+@respx.mock
+@pytest.mark.parametrize(("method", "url", "call"), READ_PATHS)
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.ConnectError("reset"),
+        httpx.RemoteProtocolError("closed"),
+        httpx.Response(502),
+        httpx.Response(503),
+        httpx.Response(504),
+    ],
+    ids=["connect", "closed", "502", "503", "504"],
+)
+async def test_a_read_is_retried_once_after_a_transient_failure(
+    client, method, url, call, first, monkeypatch
+):
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    route = respx.route(method=method, url=url).mock(
+        side_effect=[first, httpx.Response(200, json={"ok": True})]
+    )
+    assert await call(client) == {"ok": True}
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_a_read_is_retried_at_most_once(client, monkeypatch):
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    route = respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(503)
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.export("event/1")
+    assert exc.value.category == "upstream_unavailable"
+    assert route.call_count == 2
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.Response(429),
+        httpx.Response(500),
+        httpx.Response(404),
+        httpx.ReadTimeout(""),
+    ],
+    ids=["429", "500", "404", "read-timeout"],
+)
+async def test_a_read_is_not_retried_when_a_repeat_would_not_help(
+    client, first, monkeypatch
+):
+    # 429 asks the caller to slow down, a 500 or 404 is Indico's answer, and a
+    # read timeout already waited the full timeout once.
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    route = respx.get(f"{BASE}/export/event/1.json").mock(side_effect=[first])
+    with pytest.raises(IndicoError):
+        await client.export("event/1")
+    assert route.call_count == 1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "first", [httpx.ConnectError("reset"), httpx.Response(503)], ids=["connect", "503"]
+)
+async def test_a_booking_is_never_retried(client, first, monkeypatch):
+    # A repeated POST could create a second booking (AF guide E3, A2).
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    route = respx.post(f"{BASE}/api/roomBooking/bookRoom.json").mock(
+        side_effect=[first, httpx.Response(200, json={})]
+    )
+    with pytest.raises(IndicoError):
+        await client.post_form("roomBooking/bookRoom.json")
+    assert route.call_count == 1
+
+
+async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
+    # Only gateway answers (502/503/504) and lost connections are retried and
+    # called transient; a 500 from Indico itself is not (AF guide E3).
+    with pytest.raises(IndicoError) as exc:
+        client._raise_for_indico_error(_with_request(httpx.Response(500)), "event 1")
+    assert exc.value.category == "upstream_error"
+    assert "retry" not in str(exc.value)
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "url",
+    ["https://elsewhere.example/f", "http://indico.example:8080/f"],
+    ids=["host", "port"],
+)
+async def test_a_rejected_download_url_is_an_invalid_argument(client, url):
+    with pytest.raises(IndicoError) as exc:
+        await client.download(url)
+    assert exc.value.category == "invalid_argument"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("method", "url", "call"),
+    [p for p in REQUEST_PATHS if p.id != "download"],
+)
+async def test_a_success_that_is_not_json_is_an_upstream_error(
+    client, method, url, call
+):
+    respx.route(method=method, url=url).mock(
+        return_value=httpx.Response(
+            200, text="not json", headers={"content-type": "application/json"}
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await call(client)
+    assert exc.value.category == "upstream_error"
+    assert "not JSON" in str(exc.value)
+
+
+@respx.mock
+async def test_a_write_scope_refusal_names_both_classic_api_scopes(client):
+    respx.post(f"{BASE}/api/roomBooking/bookRoom").mock(
+        return_value=_oauth_error_json("insufficient_scope", "Needs write")
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.post_form("roomBooking/bookRoom")
+    message = str(exc.value)
+    assert exc.value.category == "insufficient_scope"
+    assert "Classic API (write only)" in message
+    assert "read:legacy_api" in message
+    assert "read and write" not in message

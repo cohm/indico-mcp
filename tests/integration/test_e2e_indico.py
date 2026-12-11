@@ -41,13 +41,13 @@ def indico_mcp_url(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", E2E_URL)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 
 async def test_real_indico_rejects_an_unknown_token():
-    verifier = IndicoTokenVerifier(E2E_URL)
-    assert await verifier.verify_token("indp_this-token-does-not-exist") is None
+    async with IndicoTokenVerifier(E2E_URL) as verifier:
+        assert await verifier.verify_token("indp_this-token-does-not-exist") is None
 
 
 async def test_unknown_token_gets_401_from_indico_mcp(indico_mcp_url):

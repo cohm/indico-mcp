@@ -32,8 +32,9 @@ def clock():
 
 
 @pytest.fixture
-def verifier(clock):
-    return IndicoTokenVerifier(BASE, cache_ttl_seconds=60, clock=clock)
+async def verifier(clock):
+    async with IndicoTokenVerifier(BASE, cache_ttl_seconds=60, clock=clock) as v:
+        yield v
 
 
 @respx.mock
@@ -179,3 +180,71 @@ async def test_cache_is_per_token(verifier):
     await verifier.verify_token("tok-a")
     await verifier.verify_token("tok-b")
     assert route.call_count == 2
+
+
+@respx.mock
+async def test_forget_makes_the_next_request_check_the_token_again(verifier):
+    # A token Indico refused during a tool call is evicted, so the next
+    # request gets a fresh check (and a 401) instead of the cached success.
+    route = respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    await verifier.verify_token("tok")
+    await verifier.verify_token("other")
+    verifier.forget("tok")
+    route.mock(return_value=httpx.Response(401))
+    assert await verifier.verify_token("tok") is None
+    assert await verifier.verify_token("other") is not None
+    assert route.call_count == 3
+
+
+def test_forget_of_an_unknown_token_is_a_no_op(verifier):
+    verifier.forget("never-seen")
+
+
+@respx.mock
+async def test_the_verified_identity_carries_the_users_name_and_email(verifier):
+    respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    access = await verifier.verify_token("tok")
+    assert access is not None
+    assert access.claims == {"email": "a@example.org", "name": "A B"}
+
+
+# --- one long-lived HTTP client (AF guide X5) ---------------------------------
+
+
+@respx.mock
+async def test_checks_share_one_client_with_an_explicit_timeout(verifier):
+    respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    http = verifier._http
+    await verifier.verify_token("a")
+    await verifier.verify_token("b")
+    assert verifier._http is http
+    assert http is not None
+    assert http.timeout == httpx.Timeout(10.0)
+
+
+@respx.mock
+async def test_a_cookie_from_one_check_is_never_sent_with_the_next(verifier):
+    # The client is shared by every caller: a session cookie Indico set for
+    # one caller must not go out with another caller's token check.
+    route = respx.get(USER_URL).mock(
+        return_value=httpx.Response(
+            200, json=USER, headers={"set-cookie": "indico_session=abc; Path=/"}
+        )
+    )
+    await verifier.verify_token("a")
+    await verifier.verify_token("b")
+    assert "cookie" not in route.calls.last.request.headers
+
+
+async def test_the_client_closes_with_the_verifier():
+    v = IndicoTokenVerifier(BASE)
+    async with v:
+        http = v._http
+        assert http is not None
+    assert http.is_closed
+    assert v._http is None
+
+
+async def test_a_check_outside_the_verifiers_lifetime_fails_loudly():
+    with pytest.raises(RuntimeError, match="not open"):
+        await IndicoTokenVerifier(BASE).verify_token("a")

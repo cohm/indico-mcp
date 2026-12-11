@@ -1,8 +1,11 @@
+import io
+import logging
 import os
+from collections.abc import Iterator
 
 import pytest
 
-from indico_mcp import server
+from indico_mcp import observability, server
 
 
 @pytest.fixture(autouse=True)
@@ -57,3 +60,22 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "slow" in item.keywords:
                 item.add_marker(skip_slow)
+
+
+@pytest.fixture
+def json_log() -> Iterator[io.StringIO]:
+    """Configure the HTTP transport's JSON logging into a buffer, restoring logging after."""
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    fastmcp_logger = logging.getLogger("fastmcp")
+    saved_fastmcp = (fastmcp_logger.handlers[:], fastmcp_logger.propagate)
+    quiet_levels = {
+        name: logging.getLogger(name).level for name in observability.QUIET_LOGGERS
+    }
+    buffer = io.StringIO()
+    observability.configure_logging(buffer)
+    yield buffer
+    root.handlers[:], root.level = saved
+    for name, level in quiet_levels.items():
+        logging.getLogger(name).setLevel(level)
+    fastmcp_logger.handlers[:], fastmcp_logger.propagate = saved_fastmcp

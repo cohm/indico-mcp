@@ -1,4 +1,7 @@
+from typing import Any
+
 import pytest
+from pydantic import BaseModel
 
 from indico_mcp import server
 from indico_mcp.models import (
@@ -65,6 +68,11 @@ def raw_event(monkeypatch):
     return event
 
 
+def dump(result: BaseModel) -> Any:
+    """A tool result as the JSON it is sent as (structuredContent)."""
+    return result.model_dump(mode="json")
+
+
 def assert_no_notes(value: object) -> None:
     if isinstance(value, dict):
         assert "note" not in value
@@ -78,12 +86,12 @@ def assert_no_notes(value: object) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("raw_event")
 async def test_minutes_reach_detailed_tools_by_default():
-    details = await server.get_event_details(1)
+    details = dump(await server.get_event_details(1))
     assert details["note"] == NORMALIZED_EVENT_NOTE
     assert details["contributions"][0]["note"] == CONTRIBUTION_NOTE
-    contributions = await server.get_event_contributions(1)
+    contributions = dump(await server.get_event_contributions(1))
     assert contributions["items"][0]["note"] == CONTRIBUTION_NOTE
-    sessions = await server.get_event_sessions(1)
+    sessions = dump(await server.get_event_sessions(1))["items"]
     assert sessions[0]["note"] == BLOCK_NOTE
     assert sessions[0]["contributions"][0]["note"] == CONTRIBUTION_NOTE
 
@@ -100,15 +108,15 @@ async def test_minutes_reach_detailed_tools_by_default():
 async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(
     raw_event, tool
 ):
-    result = await tool(1, include_notes=False, include_attachments=True)
+    result = dump(await tool(1, include_notes=False, include_attachments=True))
     assert_no_notes(result)
     if tool is server.get_event_details:
         contribution = result["contributions"][0]
     elif tool is server.get_event_contributions:
         contribution = result["items"][0]
-        assert result["pagination"]["total"] == 1
+        assert result["total"] == 1
     else:
-        contribution = result[0]["contributions"][0]
+        contribution = result["items"][0]["contributions"][0]
     assert contribution["title"] == "Talk"
     assert contribution["attachments"][0]["id"] == 5
     assert raw_event["note"] == EVENT_NOTE
@@ -118,11 +126,13 @@ async def test_detail_opt_out_suppresses_all_notes_but_keeps_attachments(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("raw_event")
 async def test_category_contributions_are_compact_unless_notes_requested():
-    compact = await server.get_category_contributions(1)
+    compact = dump(await server.get_category_contributions(1))["items"]
     assert_no_notes(compact)
-    assert compact[0]["event_id"] == "1"
+    assert compact[0]["event_id"] == 1
     assert compact[0]["title"] == "Talk"
-    detailed = await server.get_category_contributions(1, include_notes=True)
+    detailed = dump(await server.get_category_contributions(1, include_notes=True))[
+        "items"
+    ]
     assert detailed[0]["note"] == CONTRIBUTION_NOTE
     assert detailed[0]["event_title"] == "Meeting"
     assert "attachments" not in detailed[0]
@@ -131,7 +141,7 @@ async def test_category_contributions_are_compact_unless_notes_requested():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("raw_event")
 async def test_compact_event_search_still_omits_notes():
-    assert_no_notes(await server.search_category_events(1))
+    assert_no_notes(dump(await server.search_category_events(1)))
 
 
 def test_normalizers_omit_notes_by_default_throughout_nested_results(raw_event):

@@ -13,7 +13,9 @@ nav = [
   { "Getting started" = "getting-started.md" },
   { "Configuration" = "configuration.md" },
   { "Tools" = "tools.md" },
+  { "HTTP deployment" = "http-deployment.md" },
   { "Deploying with Helm" = "helm.md" },
+  { "Troubleshooting" = "troubleshooting.md" },
   { "Contributing" = "contributing.md" },
 ]
 
