@@ -66,6 +66,7 @@ INDICO_CALLS: dict[str, dict[str, Any]] = {
     "search_category_events": {"category_id": 1},
     "get_category_contributions": {"category_id": 1},
     "get_event_details": {"event_id": 1},
+    "get_event_zoom_info": {"event_id": 1},
     "get_event_contributions": {"event_id": 1},
     "get_event_sessions": {"event_id": 1},
     "search_events_by_keyword": {"keyword": "x"},
@@ -146,6 +147,7 @@ async def test_a_not_found_from_indico_names_a_lookup_tool(monkeypatch):
     "tool",
     [
         "get_event_details",
+        "get_event_zoom_info",
         "get_event_contributions",
         "get_event_sessions",
         "list_event_attachments",

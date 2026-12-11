@@ -25,6 +25,8 @@ hatch-vcs = ">=0.4"
 [package.run-dependencies]
 fastmcp = ">=4.0.4,<5"
 httpx = ">=0.27"
+icalendar = ">=6.0"
+beautifulsoup4 = ">=4.13"
 python-dotenv = ">=1.0"
 pydantic = ">=2.12"
 uvicorn = ">=0.35"

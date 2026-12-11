@@ -360,6 +360,60 @@ class IndicoClient:
         self._raise_for_indico_error(resp, context, scope="read:legacy_api")
         return _success_body(resp, context)
 
+    async def _zoom_source(
+        self,
+        path: str,
+        media_type: str,
+        headers: dict[str, str],
+        params: dict[str, _ParamValue] | None = None,
+    ) -> bytes:
+        """Read one bounded calendar or public page from this Indico instance."""
+        try:
+            async with self._http.stream(
+                "GET",
+                f"{self._base_url}/{path}",
+                params=params,
+                headers={"Accept": media_type, **headers},
+                follow_redirects=False,
+            ) as resp:
+                if (
+                    not resp.is_success
+                    or resp.headers.get("content-type", "")
+                    .partition(";")[0]
+                    .strip()
+                    .lower()
+                    != media_type
+                ):
+                    msg = "Zoom lookup source unavailable."
+                    raise IndicoError(msg, resp.status_code)
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if len(body) + len(chunk) > 8 * 1024 * 1024:
+                        msg = "Zoom lookup source exceeds 8 MiB."
+                        raise IndicoError(msg, category="too_large")
+                    body.extend(chunk)
+                return bytes(body)
+        except httpx.RequestError as exc:
+            raise _network_error(exc, "reading Zoom meeting metadata") from exc
+
+    async def category_calendar(self, category_id: int, **params: _ParamValue) -> bytes:
+        """Fetch a permission-filtered iCalendar with the current caller's token."""
+        return await self._zoom_source(
+            f"export/categ/{category_id}.ics",
+            "text/calendar",
+            self._auth_headers(),
+            params,
+        )
+
+    async def public_videoconference_page(self, event_id: int) -> str:
+        """Read the public page anonymously, using the cookie-free client."""
+        body = await self._zoom_source(
+            f"event/{event_id}/videoconference/",
+            "text/html",
+            {"Accept-Language": "en"},
+        )
+        return body.decode("utf-8", errors="replace")
+
     async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /api/{path}."""
         resp = await self._read(f"{self._base_url}/api/{path.lstrip('/')}", params)
