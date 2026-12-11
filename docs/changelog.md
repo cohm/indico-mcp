@@ -29,6 +29,10 @@ outputs changed shape in #20, #21 and #22.
 - Listings return one page, not everything. Follow `next_offset` for more. A
   page is also cut at 50,000 bytes of JSON, and then `truncated` is true and
   `note` names the offset to continue from.
+- Some default `limit`s are lower: `get_event_contributions` from 200 to 50, and
+  `get_category_contributions` from 200 to 100 (its `limit` now counts
+  contributions, not events). `search_rooms`, `find_available_rooms` and
+  `get_room_reservations` had no limit and now return 50 by default.
 - `get_event_details` returns the first 20 contributions by default instead of
   all of them. Set `contribution_limit` (0 to 200) to change that, or page with
   `get_event_contributions`. `get_event_sessions` returns 20 session blocks by
@@ -37,14 +41,20 @@ outputs changed shape in #20, #21 and #22.
   `download_attachment`, `get_attachment_content`); a contribution's `duration`
   is now `duration_minutes`; `list_category_info`'s export fallback reports
   `event_count` instead of `count`.
+- `list_category_info` no longer returns `description` or `url`; it reads
+  Indico's `/category/<id>/info` instead of the REST API's category record.
 - Contributions report their session as `session_title`. Indico 3 exports the
   session's title, which used to land in `session_id`. Contributions also gain
   `type` and `url`.
 - `book_room` returns
   `{dry_run, booking: {room_id, start, end, reason, booked_for?}, reservation_id?}`.
   The dry run used to return `{dry_run, would_book: {room_id, from, to, ...}}`.
-  A live booking includes Indico's raw reply (`indico_response`) only when that
-  reply carries no reservation ID.
+  A live booking used to return Indico's raw reply
+  (`{"results": {"reservationID": ...}}`); it now returns `reservation_id` at
+  the top level, and includes the raw reply (`indico_response`) only when it
+  carries no reservation ID.
+- `list_room_locations` returns `locations: []` with a `next_step` when no
+  locations are known, instead of failing.
 - `discover_rooms` returns an object,
   `{cache_path, room_count, locations: [{location, room_count}], errors}`,
   instead of a text summary.
