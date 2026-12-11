@@ -159,13 +159,8 @@ def _credential_hint(instance: InstanceConfig) -> str:
             "Your Indico token comes from your MCP client: re-link your Indico "
             "account in the AF portal or in your MCP client to get a fresh one."
         )
-    variable = (
-        "INDICO_TOKEN"
-        if instance.name == "default"
-        else f"INDICO_{instance.name.upper()}_TOKEN"
-    )
     return (
-        f"Set {variable} to a 'Classic API' token created at "
+        f"Set {instance.token_env} to a 'Classic API' token created at "
         f"{instance.base_url}/user/tokens/."
     )
 
