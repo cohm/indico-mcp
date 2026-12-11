@@ -82,6 +82,7 @@ from .models import (
     CategoryInfo,
     CategoryRef,
     Contribution,
+    ContributionId,
     DiscoveredRooms,
     DownloadedFile,
     Event,
@@ -1203,8 +1204,11 @@ async def list_category_info(
 async def list_event_attachments(
     event_id: Annotated[int, Field(description="Indico event ID.")],
     contribution_id: Annotated[
-        int | None,
-        Field(description="If set, only list attachments for this contribution."),
+        ContributionId | None,
+        Field(
+            description="If set, only list attachments for this contribution "
+            "(its ID as the listings return it: a number, or a legacy string)."
+        ),
     ] = None,
     limit: Annotated[
         int,

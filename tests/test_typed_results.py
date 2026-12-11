@@ -443,3 +443,47 @@ async def test_download_attachment_reports_size_in_bytes(mcp_env):
         "content_type": "application/pdf",
         "size_bytes": 8,
     }
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_attachments_filter_takes_a_legacy_contribution_id():
+    # Events imported from early Indico versions have contribution IDs like
+    # "s5t3"; the filter takes the ID the listings return.
+    respx.get(f"{BASE}/export/event/5.json").mock(
+        return_value=export(
+            [
+                {
+                    "id": "5",
+                    "title": "e",
+                    "contributions": [
+                        {
+                            "id": "s5t3",
+                            "title": "c",
+                            "folders": [
+                                {
+                                    "title": "f",
+                                    "attachments": [
+                                        {
+                                            "id": 7,
+                                            "title": "a",
+                                            "type": "link",
+                                            "link_url": "https://example.org/a",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                        {"id": "s5t4", "title": "d", "folders": []},
+                    ],
+                }
+            ]
+        )
+    )
+    async with Client(server.app) as c:
+        result = await c.call_tool(
+            "list_event_attachments", {"event_id": 5, "contribution_id": "s5t3"}
+        )
+
+    [attachment] = result.structured_content["items"]
+    assert attachment["contribution_id"] == "s5t3"
