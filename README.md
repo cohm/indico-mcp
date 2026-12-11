@@ -308,6 +308,15 @@ anything in Indico, and the tools that write to local disk
 (`download_attachment`, `discover_rooms`). `get_attachment_content`, which
 writes nothing, is offered in their place, as in HTTP mode.
 
+In HTTP mode the server logs one JSON object per line to stdout, with
+`timestamp`, `level`, `logger`, `event` and the broker's `X-Request-ID` as
+`request_id` on every line written for a request (one is generated when the
+header is absent). Each request gets an `http.request` access line, except a
+successful `/healthz` probe, and each tool call a `tool.call` line with `tool`,
+`subject` (the caller's Indico user ID), `duration_ms`, `outcome` and, for a
+failure, `error_category`. No line carries a token, a tool's arguments or its
+result. Over stdio, stdout carries the MCP protocol, so nothing is logged there.
+
 HTTP mode serves exactly one Indico instance, because a token is only valid at
 the instance that issued it, and it refuses to start if `INDICO_TOKEN` is set,
 so a shared token can never be served to every caller. Run one server per

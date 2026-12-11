@@ -41,7 +41,7 @@ def indico_mcp_url(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", E2E_URL)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 

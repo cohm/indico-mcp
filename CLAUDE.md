@@ -46,6 +46,7 @@ src/indico_mcp/
   config.py   Config/InstanceConfig from INDICO_* environment variables
   errors.py   error categories and IndicoToolError ("[category] message")
   limits.py   CallerConcurrencyLimit: concurrent tool calls per caller and in all
+  observability.py  JSON log lines, X-Request-ID binding, access and tool.call lines
   models.py   normalize_* helpers that flatten Indico's export JSON, and the
               pydantic result models every tool returns
 tests/

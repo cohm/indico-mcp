@@ -68,6 +68,7 @@ from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, NaiveDatetime
+from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.responses import PlainTextResponse
 
 from .auth import IndicoTokenVerifier
@@ -110,10 +111,17 @@ from .models import (
     normalize_room,
     normalize_session,
 )
+from .observability import (
+    HEALTH_PATH,
+    RequestLogMiddleware,
+    ToolCallMiddleware,
+    configure_logging,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Sequence
 
+    from starlette.applications import Starlette
     from starlette.requests import Request
 
 load_dotenv()
@@ -395,11 +403,12 @@ app = FastMCP(
     instructions=_instructions(http=False, read_only=False),
     lifespan=lifespan,
     # Every tool calls Indico, so bounding tool calls bounds load on it (AF guide B3).
-    middleware=[CallerConcurrencyLimit()],
+    # The tool.call log line is written outside the bound, so refusals are logged.
+    middleware=[ToolCallMiddleware(), CallerConcurrencyLimit()],
 )
 
 
-@app.custom_route("/healthz", methods=["GET"])
+@app.custom_route(HEALTH_PATH, methods=["GET"])
 async def healthz(_request: Request) -> PlainTextResponse:
     """Answer liveness probes without authentication."""
     return PlainTextResponse("ok")
@@ -440,6 +449,16 @@ def configure_http_mode(config: Config, cache_ttl_seconds: float = 60.0) -> None
     app.add_transform(_HTTP_TOOL_TRANSFORM)
     _bearer_auth = True
     _apply_mode()
+
+
+def _http_middleware() -> list[ASGIMiddleware]:
+    """ASGI middleware for the HTTP transport: request id and access line (AF guide L1)."""
+    return [ASGIMiddleware(RequestLogMiddleware)]
+
+
+def http_app() -> Starlette:
+    """Return the stateless streamable-HTTP app, as `--transport http` serves it."""
+    return app.http_app(stateless_http=True, middleware=_http_middleware())
 
 
 def set_read_only(read_only: bool) -> None:
@@ -2604,8 +2623,19 @@ def main(argv: list[str] | None = None) -> None:
         configure_http_mode(Config(), cache_ttl_seconds=args.auth_cache_ttl)
     except ValueError as exc:
         parser.error(str(exc))
-    # Stateless: no per-session server state, so any replica can serve any request.
-    app.run(transport="http", host=args.host, port=args.port, stateless_http=True)
+    configure_logging()
+    app.run(
+        transport="http",
+        host=args.host,
+        port=args.port,
+        # Stateless: no per-session server state, so any replica can serve any request.
+        stateless_http=True,
+        middleware=_http_middleware(),
+        show_banner=False,
+        # RequestLogMiddleware writes the access line, without successful health
+        # probes (AF guide L3); uvicorn's own lines go through configure_logging.
+        uvicorn_config={"access_log": False, "log_config": None},
+    )
 
 
 if __name__ == "__main__":

@@ -9,18 +9,21 @@ Nothing inside the indico-mcp process is patched.
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import re
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import pytest
 import respx
 from _servers import free_port, serve
 from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -28,6 +31,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from indico_mcp import server
+from indico_mcp.auth import IndicoTokenVerifier
 from indico_mcp.client import IndicoClient
 from indico_mcp.config import Config, InstanceConfig
 from indico_mcp.limits import CallerConcurrencyLimit
@@ -178,7 +182,7 @@ def indico_mcp_url(monkeypatch, fake_indico) -> Iterator[str]:
     monkeypatch.setenv("INDICO_BASE_URL", fake_indico.url)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 
@@ -189,7 +193,7 @@ def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
     server.set_read_only(True)
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         yield f"http://127.0.0.1:{port}"
 
 
@@ -445,7 +449,7 @@ async def test_http_mode_never_reads_a_rooms_cache_file(
     monkeypatch.setenv("INDICO_ROOM_LOCATIONS", "Configured Site")
     server.configure_http_mode(Config())
     port = free_port()
-    with serve(server.app.http_app(stateless_http=True), port):
+    with serve(server.http_app(), port):
         async with Client(f"http://127.0.0.1:{port}/mcp", auth=GOOD) as c:
             result = await c.call_tool("list_room_locations", {})
     assert result.structured_content == {"locations": ["Configured Site"]}
@@ -604,3 +608,99 @@ async def test_whoami_finding_the_token_revoked_evicts_it(indico_mcp_url, fake_i
     assert result["export_api"] == "token_rejected"
     assert "re-authorise" in result["next_step"]
     assert (await _post_initialize(indico_mcp_url, "tok8")).status_code == 401
+
+
+# --- logging (AF guide L1, L2, U3) --------------------------------------------
+
+
+def _entries(buffer: io.StringIO) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in buffer.getvalue().splitlines()]
+
+
+async def _call_with_request_id(
+    url: str, tool: str, args: dict[str, Any], request_id: str
+) -> None:
+    transport = StreamableHttpTransport(
+        f"{url}/mcp", headers={"X-Request-ID": request_id}, auth=GOOD
+    )
+    async with Client(transport) as c:
+        await c.call_tool(tool, args, raise_on_error=False)
+
+
+async def test_a_tool_call_writes_one_tool_call_line(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-1"
+    )
+    [line] = [e for e in _entries(json_log) if e["event"] == "tool.call"]
+    assert line["request_id"] == "r-1"
+    assert (line["tool"], line["subject"], line["outcome"]) == (
+        "get_event_details",
+        "7",
+        "success",
+    )
+    assert isinstance(line["duration_ms"], float)
+    assert {"timestamp", "level", "logger"} <= set(line)
+    assert "error_category" not in line
+
+
+async def test_a_failed_tool_call_logs_its_category(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": int(SCOPE_EVENT)}, "r-2"
+    )
+    [line] = [e for e in _entries(json_log) if e["event"] == "tool.call"]
+    assert (line["outcome"], line["error_category"]) == ("error", "insufficient_scope")
+
+
+async def test_the_request_id_reaches_every_line_of_the_request(
+    indico_mcp_url, json_log
+):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-3"
+    )
+    entries = _entries(json_log)
+    tool_call = next(e for e in entries if e["event"] == "tool.call")
+    # The tool's own Indico request, logged by httpx inside the call.
+    indico_request = next(
+        e
+        for e in entries
+        if e["logger"] == "httpx" and "/export/event/42" in e["event"]
+    )
+    access = [e for e in entries if e["event"] == "http.request"]
+    assert tool_call["request_id"] == indico_request["request_id"] == "r-3"
+    assert access
+    assert {e["request_id"] for e in access} == {"r-3"}
+
+
+async def test_no_log_line_ever_carries_the_token(indico_mcp_url, json_log):
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": 42}, "r-4"
+    )
+    await _call_with_request_id(
+        indico_mcp_url, "get_event_details", {"event_id": int(REFUSED_EVENT)}, "r-5"
+    )
+    await _post_initialize(indico_mcp_url, "revoked-token")
+    text = json_log.getvalue()
+    assert text
+    assert GOOD not in text
+    assert "revoked-token" not in text
+
+
+async def test_a_successful_health_probe_writes_no_line(indico_mcp_url, json_log):
+    async with httpx.AsyncClient() as http:
+        for _ in range(3):
+            await http.get(f"{indico_mcp_url}/healthz")
+    # The test's own client logs its requests through httpx; the server must not.
+    server_lines = [e for e in _entries(json_log) if e["logger"] != "httpx"]
+    assert not [e for e in server_lines if "/healthz" in json.dumps(e)]
+
+
+async def test_the_server_lifespan_opens_and_closes_the_verifiers_client(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    server.configure_http_mode(Config())
+    verifier = server.app.auth
+    assert isinstance(verifier, IndicoTokenVerifier)
+    async with server.lifespan(server.app):
+        http = verifier._http
+        assert http is not None
+        assert not http.is_closed
+    assert http.is_closed
