@@ -404,7 +404,8 @@ fields.
 Full-text search for events. Uses Indico's search API (`/search/api/search`)
 when it is available to the token, and otherwise falls back to the export API's
 title search, which is also what happens when the token lacks the
-`read:everything` scope the search API needs.
+`read:everything` scope the search API needs. The fallback returns the same
+records as `find_events_by_title`, most recent first.
 
 **Access:** read-only
 

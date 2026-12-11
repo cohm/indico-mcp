@@ -796,6 +796,70 @@ async def _export_events(
     ]
 
 
+async def _title_search(
+    client: IndicoClient,
+    title: str,
+    *,
+    limit: int,
+    offset: int,
+    empty_hint: str,
+    from_date: date_ | None = None,
+    to_date: date_ | None = None,
+) -> ListResult[Event]:
+    """Return one page of the export title search, enriched by the event export.
+
+    Shared by find_events_by_title and search_events_by_keyword's fallback, so
+    both return the same records. Offsets count title matches.
+    """
+    encoded = urllib.parse.quote(title, safe="")
+    dated = bool(from_date or to_date)
+    # The title search ignores from/to, so with a date filter fetch a wider batch
+    # and let the event export (which honours from/to) drop the rest. Without
+    # one, a single extra match tells a full last page from a truncated one.
+    window = _DATE_FILTER_WINDOW if dated else limit + 1
+    try:
+        data = await client.export(
+            f"event/search/{encoded}",
+            limit=window,
+            offset=offset,
+            order="start",
+            descending="yes",
+        )
+        event_ids = [str(r["id"]) for r in extract_results(data)]
+        events = await _export_events(
+            client, event_ids, **{"from": _iso(from_date), "to": _iso(to_date)}
+        )
+    except IndicoError as e:
+        raise _tool_error(e) from e
+
+    # Offsets count title matches, some of which the export may drop (the date
+    # filter, deleted or protected events), so each event keeps its match index.
+    positions = [event_ids.index(str(e.id)) for e in events]
+    shown = events[:limit]
+    full_window = len(event_ids) >= window
+    return ListResult[Event](
+        **_page(
+            shown,
+            offset,
+            what="events",
+            more=len(events) > limit or full_window,
+            positions=positions[:limit],
+            # Past the last match shown when the limit stops the page, else past
+            # every match checked.
+            scanned=positions[limit - 1] + 1 if len(events) > limit else len(event_ids),
+            extra_note=(
+                f"Only the {_DATE_FILTER_WINDOW} most recent events matching '{title}' "
+                "from this offset were checked against the date range; older matches "
+                "may be missing. Use a more specific title, or continue from "
+                "next_offset."
+            )
+            if dated and full_window
+            else None,
+            empty_hint=empty_hint,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
@@ -987,54 +1051,15 @@ async def find_events_by_title(
     `note` say when that window was full, so older events in the range may be
     missing. `offset` counts title matches: pass the previous next_offset.
     """
-    client = _client(instance)
-    encoded = urllib.parse.quote(title, safe="")
-    dated = bool(from_date or to_date)
-    # The title search ignores from/to, so with a date filter fetch a wider batch
-    # and let the event export (which honours from/to) drop the rest. Without
-    # one, a single extra match tells a full last page from a truncated one.
-    window = _DATE_FILTER_WINDOW if dated else limit + 1
-    try:
-        data = await client.export(
-            f"event/search/{encoded}",
-            limit=window,
-            offset=offset,
-            order="start",
-            descending="yes",
-        )
-        event_ids = [str(r["id"]) for r in extract_results(data)]
-        events = await _export_events(
-            client, event_ids, **{"from": _iso(from_date), "to": _iso(to_date)}
-        )
-    except IndicoError as e:
-        raise _tool_error(e) from e
-
-    # Offsets count title matches, some of which the export may drop (the date
-    # filter, deleted or protected events), so each event keeps its match index.
-    positions = [event_ids.index(str(e.id)) for e in events]
-    shown = events[:limit]
-    full_window = len(event_ids) >= window
-    return ListResult[Event](
-        **_page(
-            shown,
-            offset,
-            what="events",
-            more=len(events) > limit or full_window,
-            positions=positions[:limit],
-            # Past the last match shown when the limit stops the page, else past
-            # every match checked.
-            scanned=positions[limit - 1] + 1 if len(events) > limit else len(event_ids),
-            extra_note=(
-                f"Only the {_DATE_FILTER_WINDOW} most recent events matching '{title}' "
-                "from this offset were checked against the date range; older matches "
-                "may be missing. Use a more specific title, or continue from "
-                "next_offset."
-            )
-            if dated and full_window
-            else None,
-            empty_hint=f"No title matches '{title}' in the date range. Try a shorter "
-            "title fragment, drop from_date/to_date, or use search_events_by_keyword.",
-        )
+    return await _title_search(
+        _client(instance),
+        title,
+        limit=limit,
+        offset=offset,
+        from_date=from_date,
+        to_date=to_date,
+        empty_hint=f"No title matches '{title}' in the date range. Try a shorter "
+        "title fragment, drop from_date/to_date, or use search_events_by_keyword.",
     )
 
 
@@ -1564,7 +1589,8 @@ async def search_events_by_keyword(
 
     Uses the Indico search API if available, otherwise falls back to the
     legacy title-search export endpoint (also when the token lacks the
-    read:everything scope the search API needs). Returns matching events
+    read:everything scope the search API needs), which returns the same
+    records as find_events_by_title. Returns matching events
     with id, title, category, dates, and URL. `truncated` and `note` say when
     paging stopped before `limit` matches were collected; `total` counts all
     matches when the search API reports it.
@@ -1641,25 +1667,13 @@ async def search_events_by_keyword(
         )
 
     # Legacy: search via the export title-search endpoint
-    try:
-        encoded = urllib.parse.quote(keyword, safe="")
-        # One more than the limit, to tell a full last page from a truncated one.
-        data = await client.export(
-            f"event/search/{encoded}", limit=limit + 1, offset=offset
-        )
-        results = extract_results(data)
-    except IndicoError as e:
-        raise _tool_error(e) from e
-    window = [Event.model_validate(normalize_event(r)) for r in results[:limit]]
-    return ListResult[Event](
-        **_page(
-            window,
-            offset,
-            what="events",
-            more=len(results) > limit,
-            empty_hint="Try another keyword, or find_events_by_title with a "
-            "fragment of the event title.",
-        )
+    return await _title_search(
+        client,
+        keyword,
+        limit=limit,
+        offset=offset,
+        empty_hint="Try another keyword, or find_events_by_title with a "
+        "fragment of the event title.",
     )
 
 

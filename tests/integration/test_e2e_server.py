@@ -93,6 +93,23 @@ class TestSearchEventsByKeywordOnIndico:
         assert 1 <= len(events) <= 3
         assert all("category_id" in e for e in events)
 
+    async def test_title_search_fallback_matches_find_events_by_title(
+        self, mcp, indico
+    ):
+        # The fallback runs when the search API refuses the token, which an
+        # anonymous request never triggers, so the shared helper is called directly.
+        fallback = await server._title_search(
+            indico, "ICHEP 2024", limit=5, offset=0, empty_hint=""
+        )
+        result = await mcp.call_tool(
+            "find_events_by_title", {"title": "ICHEP 2024", "limit": 5}
+        )
+        assert fallback.model_dump(mode="json", exclude_none=True) == (
+            result.structured_content
+        )
+        events = {e.id: e for e in fallback.items}
+        assert events[ICHEP_2024_ID].category_id == CONFERENCES_CATEGORY_ID
+
 
 class TestListCategoryInfoOnIndico:
     async def test_conferences_category(self, mcp):

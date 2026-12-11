@@ -429,12 +429,70 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
     # read:everything scope (e.g. a Classic API-only token).
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
     legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result([{"id": "5", "title": "Higgs"}])
+    )
+    respx.get(f"{BASE}/export/event/5.json").mock(
         return_value=export_result([raw_event(5, "Higgs", 1)])
     )
 
     result = await server.search_events_by_keyword("higgs", limit=2)
 
     assert [e.id for e in result.items] == [5]
+    assert legacy.calls.last.request.url.params["limit"] == "3"
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_fallback_enriches_rows():
+    # The title search returns little more than IDs; the event export adds the
+    # category, dates and the rest, as in find_events_by_title.
+    respx.get(f"{BASE}/search/api/search").mock(
+        return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
+    )
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result(
+            [{"id": "7", "title": "Higgs 7"}, {"id": "5", "title": "Higgs 5"}]
+        )
+    )
+    details = respx.get(f"{BASE}/export/event/7-5.json").mock(
+        return_value=export_result(
+            [raw_event(5, "Higgs 5", 2), raw_event(7, "Higgs 7", 1)]
+        )
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=5)
+
+    assert details.called
+    assert [(e.id, e.category_id, e.start) for e in result.items] == [
+        (7, 1, "2024-07-17T09:00:00+00:00"),
+        (5, 2, "2024-07-17T09:00:00+00:00"),
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_fallback_offsets_skip_dropped_events():
+    # Event 6 is a title match the export drops (deleted or protected); offsets
+    # count title matches, not events shown.
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(405))
+    legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result(
+            [
+                {"id": "7", "title": "a"},
+                {"id": "6", "title": "b"},
+                {"id": "5", "title": "c"},
+            ]
+        )
+    )
+    respx.get(f"{BASE}/export/event/7-6-5.json").mock(
+        return_value=export_result([raw_event(5, "c", 1), raw_event(7, "a", 1)])
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=2, offset=4)
+
+    assert [e.id for e in result.items] == [7, 5]
+    # All three matches fetched were checked, so the next page starts after them.
+    assert (result.truncated, result.next_offset) == (True, 7)
     assert legacy.calls.last.request.url.params["limit"] == "3"
 
 
