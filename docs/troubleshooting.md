@@ -89,8 +89,11 @@ locked-down Indico may not offer them, and each tool reacts differently:
   `[not_found] Category 42 not found; use search_categories to find the ID.` A
   403 gives
   `Category 42 is protected or the token lacks access (category info needs a token with the read:everything scope).`,
-  as `[forbidden]` or, with no token, `[auth_required]`. Without a token, Indico
-  often answers a protected category with its login page instead, which reads
+  as `[forbidden]`, as `[auth_required]` with no token, or as
+  `[insufficient_scope]` when Indico's 403 says the token lacks a scope. That
+  last one is what a Classic API token without `read:everything` gets on this
+  route. Without a token, Indico often answers a protected category with its
+  login page instead, which reads
   `[auth_required] Indico returned an HTML page instead of JSON for endpoint 'category/42/info', probably a login page. ...`.
   A 405 is not an error: the tool falls back to the export API and returns only
   `event_count`, with the note "Full category metadata not available on this
@@ -103,8 +106,10 @@ locked-down Indico may not offer them, and each tool reacts differently:
   reads `[not_found] Indico has no endpoint 'category/search' (HTTP 404). ...`
   and a 403 reads
   `[forbidden] Indico denied access to endpoint 'category/search' (HTTP 403): the token's owner may lack permission. ...`.
-  Use `browse_category` or `list_category_info` to walk the category tree
-  instead.
+  A token without `read:everything`, such as a Classic API token, gets
+  `[insufficient_scope] Indico rejected the token: insufficient_scope: <Indico's description>. ...`
+  instead, followed by how to get a working token. Use `browse_category` or
+  `list_category_info` to walk the category tree instead.
 
 The text "The endpoint is absent on this Indico version, or its REST API is
 disabled." is added only to a 404 or 405 from an endpoint under `/api/`. Of the
