@@ -1,0 +1,25 @@
+apiVersion: v2
+name: indico-mcp
+description: |
+  MCP server exposing the Indico meeting agenda system (categories, events,
+  contributions, attachments) as tools for LLMs, served over HTTP transport.
+  Each caller authenticates with their own Indico token; the server holds no
+  Indico credential of its own.
+type: application
+# Chart version, kept in lockstep with appVersion by tbump.toml.
+version: 0.0.0
+# indico-mcp release the chart deploys by default (pinned into the rendered
+# pixi.toml). Override with indicoMcp.version in values.
+appVersion: "0.0.0"
+keywords:
+  - indico
+  - mcp
+  - cern
+home: https://github.com/cohm/indico-mcp
+sources:
+  - https://github.com/cohm/indico-mcp
+maintainers:
+  - name: Christian Ohm
+    email: christian.ohm@cern.ch
+  - name: Giordon Stark
+    email: kratsg@gmail.com
