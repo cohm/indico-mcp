@@ -173,7 +173,14 @@ Without a gateway, each user's MCP client sends their own Indico token:
 
 The token needs `read:legacy_api` and `read:everything` (or `read:user`).
 
-## Behind an MCP gateway (AF MCP platform)
+## Behind an MCP gateway: an example from one site
+
+!!! example "One site's deployment, not a requirement"
+
+    This section describes how one site, the UChicago ATLAS Analysis Facility,
+    runs indico-mcp. Any gateway that forwards each user's own Indico token as
+    the bearer works the same way; the names, URLs and values below are that
+    site's.
 
 At the UChicago ATLAS Analysis Facility, indico-mcp runs behind the AF MCP
 gateway ([af-mcp-platform](https://github.com/maniaclab/af-mcp-platform)), a
@@ -273,6 +280,6 @@ With `prefix: indico` the gateway exposes the tools as `indico_whoami`,
 chart's default), which hides `book_room`; the `agent_policy` above relies on
 that.
 
-The HelmRelease, the NetworkPolicy that admits only the broker, and the chart
-values for this deployment are in
-[Deploying at an Analysis Facility with Flux](helm.md#deploying-at-an-analysis-facility-with-flux).
+The site deploys the [Helm chart](helm.md) from a release tag with Flux, with
+`readOnly: true`, no Ingress, and a NetworkPolicy that admits only the broker's
+pods, like the one in [Behind an MCP gateway](helm.md#behind-an-mcp-gateway).
