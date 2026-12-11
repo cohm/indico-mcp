@@ -17,6 +17,7 @@ nav = [
   { "Deploying with Helm" = "helm.md" },
   { "Troubleshooting" = "troubleshooting.md" },
   { "Contributing" = "contributing.md" },
+  { "Changelog" = "changelog.md" },
 ]
 
 [project.theme]
