@@ -186,6 +186,20 @@ expect_line "ingress.className sets ingressClassName" "  ingressClassName: nginx
 expect_absent "no Ingress annotations by default" "annotations:" "${INGRESS[@]}"
 expect_contains "ingress.annotations are rendered" "cert-manager.io/cluster-issuer: letsencrypt-prod" \
   "${INGRESS[@]}" --set 'ingress.annotations.cert-manager\.io/cluster-issuer=letsencrypt-prod'
+# NOTES.txt is not part of `helm template`, so render it with a client-side dry run.
+notes() { helm install indico-mcp "${CHART}" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
+if notes --set ingress.enabled=true --set ingress.host=indico-mcp.example.com |
+  grep -qF "TLS uses the Secret indico-mcp-tls. It must exist"; then
+  pass "NOTES warn that the Ingress TLS Secret must exist"
+else
+  fail "NOTES warn that the Ingress TLS Secret must exist"
+fi
+if notes --set ingress.enabled=true --set ingress.host=indico-mcp.example.com \
+  --set ingress.tls.enabled=false | grep -qF "TLS uses the Secret"; then
+  fail "no TLS Secret warning when Ingress TLS is off"
+else
+  pass "no TLS Secret warning when Ingress TLS is off"
+fi
 expect_render_error "ingress.enabled requires ingress.host" "requires ingress.host" --set ingress.enabled=true
 expect_absent "no NetworkPolicy" "kind: NetworkPolicy"
 
