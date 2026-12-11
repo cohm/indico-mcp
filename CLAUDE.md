@@ -151,8 +151,15 @@ pixi run pre-commit-install
   "Everything" types do not grant it). Writes (`book_room`) need
   `write:legacy_api` ("Classic API (write only)") in addition.
 - Some tools call Indico web endpoints (`/category/search`, `/search/api/...`,
-  `/category/<id>/info`, attachment downloads), which need `read:everything` for
-  protected content.
+  `/category/<id>/info`, category attachment downloads), which need
+  `read:everything` for protected content.
+- With a token, `IndicoClient.download` fetches an event attachment through the
+  export's file route (`/export/event/<e>/material/<folder>/<id>.bin`), which
+  takes a `read:legacy_api` token. It falls back to the display URL only on an
+  export 400 (an "Everything" token); a 404 there is a missing attachment or a
+  link. Anonymous callers use the display URL, since instances that require an
+  API key refuse an anonymous export. An HTML answer without
+  `Content-Disposition`, or a redirect through `/login`, is a protected file.
 - Indico answers a refused token on `/export/` with HTTP 400 and an HTML error
   page ("OAuth error: invalid_token ..."), not 401;
   `IndicoClient._raise_for_indico_error` recognises it.

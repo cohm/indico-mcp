@@ -102,8 +102,9 @@ may see them:
   `[not_found]` when the export simply leaves the event out ("not found or not
   accessible").
 - Protected categories on the web endpoints (`search_categories`,
-  `list_category_info`) and protected attachments also need `read:everything` on
-  the token.
+  `list_category_info`) and protected category attachments also need
+  `read:everything` on the token. Event attachments are fetched through the
+  export API, so the Classic API scope covers them.
 
 ### Legacy contribution IDs
 

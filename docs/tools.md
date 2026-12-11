@@ -694,8 +694,10 @@ Offered instead of `download_attachment` in HTTP mode and with `--read-only`.
 Files up to 2 MB come back inline. A larger file comes back as metadata only,
 with `content_included: false` and a `next_step` giving the URL for the user to
 open in a browser. Structured output: `filename`, `content_type`, `size_bytes`,
-`url`, `content_included`, `next_step`. Attachment downloads are Indico web
-endpoints, so protected files need a token with `read:everything`.
+`url`, `content_included`, `next_step`. Event attachments are fetched through
+the Classic API export, so the token the other tools use is enough for protected
+files; a category attachment is fetched from Indico's web endpoint, where a
+protected file needs a token with `read:everything`.
 
 ```json
 // get_attachment_content(download_url=".../5939049/rruiz_COMETA_GaugePol.pdf")
