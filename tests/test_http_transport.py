@@ -65,6 +65,8 @@ class FakeIndico:
     # (event_id, Authorization header) for every export request.
     export_seen: list[tuple[str, str | None]] = field(default_factory=list)
     download_auth: list[str | None] = field(default_factory=list)
+    # Every booking request (POST) Indico received.
+    bookings: int = 0
     # Tokens Indico has revoked since they were issued.
     revoked: set[str] = field(default_factory=set)
     # Exports of HELD_EVENT wait for this; held counts the requests waiting.
@@ -165,9 +167,14 @@ def fake_indico() -> Iterator[FakeIndico]:
             headers={"content-disposition": f'inline; filename="{name}"'},
         )
 
+    async def book(_request: Request) -> Response:
+        state.bookings += 1
+        return JSONResponse({"success": True})
+
     app = Starlette(
         routes=[
             Route("/api/user/", api_user),
+            Route("/api/roomBooking/bookRoom.json", book, methods=["POST"]),
             Route("/export/event/{event_id}.json", export_event),
             Route("/export/categ/0.json", export_probe),
             Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
@@ -397,6 +404,49 @@ def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys
 # --- tools that are unsafe on a shared server ------------------------------
 
 
+# --- hidden tools cannot be called by name -----------------------------------
+# HTTP mode and --read-only hide tools through fastmcp's visibility rules,
+# which also refuse a call by name. These tests pin that, since they are the
+# only safeguard against remote file writes and bookings.
+
+
+async def test_http_mode_refuses_download_attachment_by_name(
+    indico_mcp_url, fake_indico, tmp_path
+):
+    target = tmp_path / "x"
+    url = f"{fake_indico.url}/event/1/attachments/2/3/slides.pdf"
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool(
+            "download_attachment",
+            {"download_url": url, "save_to": str(target)},
+            raise_on_error=False,
+        )
+    assert result.is_error
+    assert "Unknown tool" in result.content[0].text
+    assert not target.exists()
+    assert list(tmp_path.iterdir()) == []
+    assert fake_indico.download_auth == []
+
+
+BOOKING = {
+    "room_id": 1,
+    "from_dt": "2027-01-04T10:00",
+    "to_dt": "2027-01-04T11:00",
+    "reason": "test",
+    "dry_run": False,
+}
+
+
+async def test_http_read_only_mode_refuses_book_room_by_name(
+    indico_mcp_read_only_url, fake_indico
+):
+    async with Client(f"{indico_mcp_read_only_url}/mcp", auth=GOOD) as c:
+        result = await c.call_tool("book_room", BOOKING, raise_on_error=False)
+    assert result.is_error
+    assert "Unknown tool" in result.content[0].text
+    assert fake_indico.bookings == 0
+
+
 async def _tool_names(url: str) -> set[str]:
     async with Client(f"{url}/mcp", auth=GOOD) as c:
         return {t.name for t in await c.list_tools()}
@@ -537,24 +587,20 @@ async def test_search_rooms_without_location_names_the_location_argument(
 # --- identity is ambient (AF guide U6) ---------------------------------------
 
 
-async def test_http_mode_book_room_cannot_book_for_someone_else(indico_mcp_url):
+async def test_http_mode_book_room_cannot_book_for_someone_else(
+    indico_mcp_url, fake_indico
+):
     async with Client(f"{indico_mcp_url}/mcp", auth=GOOD) as c:
         [tool] = [t for t in await c.list_tools() if t.name == "book_room"]
         result = await c.call_tool(
             "book_room",
-            {
-                "room_id": 1,
-                "from_dt": "2027-01-04T10:00",
-                "to_dt": "2027-01-04T11:00",
-                "reason": "test",
-                "booked_for": "someone-else",
-                "dry_run": True,
-            },
+            {**BOOKING, "booked_for": "someone-else"},
             raise_on_error=False,
         )
     assert "booked_for" not in tool.input_schema["properties"]
     assert result.is_error
     assert "booked_for" in result.content[0].text
+    assert fake_indico.bookings == 0
 
 
 async def test_a_token_indico_refuses_mid_call_is_rejected_on_the_next_request(
