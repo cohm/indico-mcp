@@ -119,7 +119,7 @@ class IndicoError(Exception):
 
 
 def _network_error(exc: httpx.RequestError, what: str) -> IndicoError:
-    """The IndicoError for a request that got no answer from Indico."""
+    """Return the IndicoError for a request that got no answer from Indico."""
     # Some httpx exceptions (timeouts) have empty text, so name the type too.
     detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
     return IndicoError(

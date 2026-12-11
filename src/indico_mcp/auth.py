@@ -64,7 +64,7 @@ class _IndicoUnavailableMiddleware:
 
 
 def _full_name(user: dict[str, object]) -> str | None:
-    """The user's name as /api/user/ gives it, or None when it gives none."""
+    """Return the user's name as /api/user/ gives it, or None when it gives none."""
     parts = [user.get("first_name"), user.get("last_name")]
     return " ".join(str(p) for p in parts if p) or None
 
