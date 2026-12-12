@@ -78,7 +78,10 @@ development uses pixi only.
 ## Quick start
 
 Point the server at your Indico instance with environment variables, for example
-in the `env` block of your MCP client configuration:
+in the `env` block of your MCP client configuration, or in a `.env` file (copy
+`.env.example`) in the directory the server is started from. Only that
+directory's `.env` is read, and variables already in the environment win over
+it:
 
 ```bash
 INDICO_BASE_URL=https://indico.cern.ch
@@ -166,6 +169,7 @@ Everyone who contributes is credited here, following the
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/cohm"><img src="https://avatars.githubusercontent.com/u/7143813?v=4&size=80" width="80px" height="80px" alt="Christian Ohm"/><br /><sub><b>Christian Ohm</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=cohm" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=cohm" title="Documentation">📖</a> <a href="#maintenance-cohm" title="Maintenance">🚧</a> <a href="https://github.com/cohm/indico-mcp/pulls?q=is%3Apr+reviewed-by%3Acohm" title="Reviewed Pull Requests">👀</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/The-Ludwig"><img src="https://avatars.githubusercontent.com/u/31670556?v=4&size=80" width="80px" height="80px" alt="Ludwig Neste"/><br /><sub><b>Ludwig Neste</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=The-Ludwig" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=The-Ludwig" title="Documentation">📖</a></td>
       <td align="center" valign="top" width="14.28%"><a href="http://gordonwatts.wordpress.com"><img src="https://avatars.githubusercontent.com/u/1778366?v=4&size=80" width="80px" height="80px" alt="Gordon Watts"/><br /><sub><b>Gordon Watts</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Documentation">📖</a> <a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Tests">⚠️</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://giordonstark.com/"><img src="https://avatars.githubusercontent.com/u/761483?v=4&size=80" width="80px" height="80px" alt="Giordon Stark"/><br /><sub><b>Giordon Stark</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Documentation">📖</a> <a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Tests">⚠️</a> <a href="#infra-kratsg" title="Infrastructure (Hosting, Build-Tools, etc)">🚇</a> <a href="#maintenance-kratsg" title="Maintenance">🚧</a> <a href="https://github.com/cohm/indico-mcp/pulls?q=is%3Apr+reviewed-by%3Akratsg" title="Reviewed Pull Requests">👀</a> <a href="#security-kratsg" title="Security">🛡️</a> <a href="#platform-kratsg" title="Packaging/porting to new platform">📦</a> <a href="https://github.com/cohm/indico-mcp/issues?q=author%3Akratsg" title="Bug reports">🐛</a> <a href="#ideas-kratsg" title="Ideas, Planning, & Feedback">🤔</a> <a href="#projectManagement-kratsg" title="Project Management">📆</a></td>
     </tr>
   </tbody>
 </table>

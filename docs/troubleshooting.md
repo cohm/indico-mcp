@@ -89,18 +89,31 @@ not offer. Each tool handles a missing or refusing endpoint in its own way:
   `[not_found] Category 42 not found; use search_categories to find the ID.` A
   403 gives
   `Category 42 is protected or the token lacks access (category info needs a token with the read:everything scope).`,
-  as `[forbidden]`, as `[auth_required]` with no token, or as
-  `[insufficient_scope]` when Indico's 403 says the token lacks a scope. That
-  last one is what a Classic API token without `read:everything` gets on this
-  route. Without a token, Indico often answers a protected category with its
-  login page, which the tool reports as
+  as `[forbidden]`, or as `[auth_required]` with no token. Without a token,
+  Indico often answers a protected category with its login page, which the tool
+  reports as
   `[auth_required] Indico returned an HTML page instead of JSON for endpoint 'category/42/info', probably a login page. ...`.
-  On a 405 the tool falls back to the export API and returns only `event_count`,
-  with the note "Full category metadata not available on this instance. Use
-  search_category_events to list events."
+- `list_category_info` falls back to the export API, with no error, in two
+  cases. It returns only `event_count`, counted among the first 100 events, and
+  `event_count_is_lower_bound: true` when a second read finds visible events
+  past them. When Indico's 403 says the token lacks a scope, which is what a
+  Classic API token without `read:everything` gets on this route (or when Indico
+  sends its login page to a request with a token), the note begins "Full
+  category metadata needs a token with the read:everything scope; event_count
+  counts only the events this token can see." On a 405 it begins "Full category
+  metadata not available on this instance." When the flag is set, the note goes
+  on "Only the first 100 events were read and the category has more, so
+  event_count is a lower bound." With `event_count: 0` it goes on "Indico's
+  export answers the same for a category that does not exist, one this token
+  cannot read and an empty one, so category 42 may not exist or may be
+  protected. Check the ID with search_categories." If the read past the first
+  100 fails, the count is still returned, and the note says "Could not check for
+  events past the first 100 (...), so event_count may be a lower bound." Every
+  note ends "Use search_category_events to list events."
 - `search_events_by_keyword` calls `/search/api/search`. On a 403, 404 or 405 it
-  switches to the export title search without reporting anything. An error you
-  see then comes from the export call and names it, for example
+  switches to the export title search without reporting anything, and returns
+  the same records as `find_events_by_title`. An error you see then comes from
+  the export call and names it, for example
   `[not_found] Indico has no export resource 'event/search/ICHEP%202024' (HTTP 404). ...`.
 - `search_categories` calls `/category/search` and has no fallback. A 404 or 405
   reads `[not_found] Indico has no endpoint 'category/search' (HTTP 404). ...`
