@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import itertools
 import json
 import math
 import os
@@ -630,6 +631,15 @@ _BROWSE_SAMPLE = 200
 _CATEGORY_EVENT_BATCH = 50
 _MAX_CATEGORY_EVENT_BATCHES = 10
 
+# Added to a page's note when the listing pages through Indico's own order,
+# which ranks events by start time (or relevance) alone and breaks ties
+# arbitrarily per request; get_category_contributions, which batches itself,
+# breaks ties on event ID instead.
+_INDICO_ORDER_NOTE = (
+    "Indico sets this order and may break ties differently between requests, so "
+    "an event can be repeated or skipped where pages meet."
+)
+
 # Reservations read from Indico per room-history scan, and for the booked rooms
 # in find_available_rooms' window.
 _MAX_RESERVATIONS_SCANNED = 5000
@@ -700,6 +710,7 @@ def _page(
     extra_note: str | None = None,
     skip_hint: str = "",
     empty_hint: str = "",
+    indico_order: bool = False,
 ) -> dict[str, Any]:
     """Return the ListResult fields for `window`, the records from `offset` on.
 
@@ -714,6 +725,8 @@ def _page(
     from `offset` and `scanned` how many upstream records the whole window
     covers, so the next page starts right after the last record shown.
     `incomplete` marks a page truncated with no offset that reaches the rest.
+    `indico_order` marks a listing in Indico's own order, whose ties may move
+    between pages; a page with more to come says so.
     """
     kept = _fit(window, MAX_RESULT_BYTES - _ENVELOPE_BYTES)
     if positions is None:
@@ -741,6 +754,8 @@ def _page(
             f"Showing {kept}{of_total} {what} (offset={offset}){why}. "
             f"Pass offset={end} to see more."
         )
+        if indico_order:
+            notes.append(_INDICO_ORDER_NOTE)
     if extra_note:
         notes.append(extra_note)
     elif not window:
@@ -980,6 +995,9 @@ async def find_events_by_title(
     most recent title matches (from `offset`) are considered; `truncated` and
     `note` say when that window was full, so older events in the range may be
     missing. `offset` counts title matches: pass the previous next_offset.
+    Indico sets the order and breaks ties between events that start together
+    differently per request, so such an event can be repeated or skipped where
+    pages meet.
     """
     client = _client(instance)
     encoded = urllib.parse.quote(title, safe="")
@@ -1028,6 +1046,7 @@ async def find_events_by_title(
             else None,
             empty_hint=f"No title matches '{title}' in the date range. Try a shorter "
             "title fragment, drop from_date/to_date, or use search_events_by_keyword.",
+            indico_order=True,
         )
     )
 
@@ -1134,9 +1153,9 @@ async def get_category_contributions(
     Use it for: finding all talks by a speaker across a series of meetings, analysing themes across
     colloquia, counting talks matching a title pattern, or any aggregation over multiple events.
 
-    `limit` and `offset` count contributions, in event order. One call reads at
-    most 500 events; a page that needs more says so, and a narrower date range
-    reaches later events.
+    `limit` and `offset` count contributions, in event order (start time, then
+    event ID). One call reads at most 500 events; a page that needs more says
+    so, and a narrower date range reaches later events.
     """
     client = _client(instance)
     # Read events in batches until offset + limit + 1 contributions are in hand
@@ -1149,7 +1168,13 @@ async def get_category_contributions(
     exhausted = False
     # The export orders by start time only, so events starting together can
     # come back in a different order per request; skip any already read.
+    # Batches end on a change of start time (_without_trailing_tie) and ties
+    # are put in event ID order, so the scan reads each event once, in the same
+    # order on every call.
     seen_events: set[str] = set()
+    # Start time of the first run of ties that filled a whole batch: it cannot
+    # be held back, so the next batch may skip some of its events.
+    crowded_start: dict[str, Any] | None = None
     # Whether any event came with a contributions list, even an empty one: an
     # export that withholds the detail leaves the key out altogether.
     detail_given = False
@@ -1169,15 +1194,21 @@ async def get_category_contributions(
         except IndicoError as e:
             raise _tool_error(e) from e
         events = extract_results(data)
+        full_batch = len(events) == _CATEGORY_EVENT_BATCH
+        if full_batch:
+            held = _without_trailing_tie(events)
+            if len(held) == len(events) and crowded_start is None:
+                crowded_start = events[-1].get("startDate") or {}
+            events = held
         events_read += len(events)
-        for event in events:
+        for event in _ties_by_id(events):
             if str(event.get("id")) in seen_events:
                 continue
             seen_events.add(str(event.get("id")))
             event_ctx = normalize_event_header(event)
             detail_given = detail_given or "contributions" in event
             rows.extend((c, event_ctx) for c in event.get("contributions", []))
-        if len(events) < _CATEGORY_EVENT_BATCH:
+        if not full_batch:
             exhausted = True
             break
         if len(rows) >= wanted:
@@ -1208,30 +1239,69 @@ async def get_category_contributions(
     ]
     # The batch cap stopped the scan: later events exist but no offset reaches them.
     capped = not exhausted and len(rows) < wanted
+    notes = []
+    if capped:
+        notes.append(
+            f"Only the first {events_read} events of the category are read per "
+            "call; narrow the date range (from_date/to_date) to reach later events."
+        )
+    elif not rows and events_read > 0:
+        notes.append(
+            f"The category's {events_read} events in this date range have no "
+            "contributions. get_event_details shows an event's own description "
+            "and notes."
+        )
+    if crowded_start is not None:
+        when = " ".join(
+            str(crowded_start[k])
+            for k in ("date", "time", "tz")
+            if crowded_start.get(k)
+        )
+        notes.append(
+            f"{_CATEGORY_EVENT_BATCH} or more events start at {when or 'one time'}, "
+            "and Indico orders them differently per request, so some of them may be "
+            "missing here or repeated across pages. Narrow from_date/to_date to that day and list its events "
+            "with search_category_events, then read each with get_event_contributions."
+        )
     return ListResult[CategoryContribution](
         **_page(
             window,
             offset,
             what="contributions",
-            total=len(rows) if exhausted else None,
+            # A crowded run may have lost events, so no total is exact then.
+            total=len(rows) if exhausted and crowded_start is None else None,
             more=len(rows) > offset + limit,
-            incomplete=capped,
-            extra_note=(
-                f"Only the first {events_read} events of the category are read per "
-                "call; narrow the date range (from_date/to_date) to reach later events."
-            )
-            if capped
-            else (
-                f"The category's {events_read} events in this date range have no "
-                "contributions. get_event_details shows an event's own description "
-                "and notes."
-            )
-            if not rows and events_read > 0
-            else None,
+            incomplete=capped or crowded_start is not None,
+            extra_note=" ".join(notes) or None,
             empty_hint="The category has no events in this date range: widen "
             "from_date/to_date, or check category_id with search_categories.",
         )
     )
+
+
+def _without_trailing_tie(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the run of events at the end of a full batch that share its last start.
+
+    The export orders by start time alone, and the run may continue past the
+    batch, in another order on the next request; held back, it is read whole by
+    the next batch, which starts where the run does. A run that fills the batch
+    cannot be held back and is kept; the caller flags the listing as incomplete,
+    as the next batch may skip some of the run's events.
+    """
+    last_start = events[-1].get("startDate")
+    kept = len(events)
+    while kept and events[kept - 1].get("startDate") == last_start:
+        kept -= 1
+    return events[:kept] or events
+
+
+def _ties_by_id(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return events ordered by start, as given, with each run of ties by event ID."""
+    return [
+        event
+        for _, run in itertools.groupby(events, key=lambda e: e.get("startDate"))
+        for event in sorted(run, key=lambda e: int(e.get("id") or 0))
+    ]
 
 
 async def _category_has_events(
@@ -1289,6 +1359,10 @@ async def search_category_events(
 
     Returns a list of events with id, title, type, start/end times, location, and URL.
     Use get_event_details or get_event_contributions to drill into a specific event.
+
+    Events come in start-time order as Indico sorts them, one request per page.
+    Indico breaks ties between events that start together differently per
+    request, so such an event can be repeated or skipped where pages meet.
     """
     client = _client(instance)
     params: dict[str, Any] = {
@@ -1317,6 +1391,7 @@ async def search_category_events(
             more=more,
             empty_hint="Widen from_date/to_date, drop keyword, or check "
             "category_id with search_categories or browse_category.",
+            indico_order=True,
         )
     )
 
@@ -1561,7 +1636,9 @@ async def search_events_by_keyword(
     read:everything scope the search API needs). Returns matching events
     with id, title, category, dates, and URL. `truncated` and `note` say when
     paging stopped before `limit` matches were collected; `total` counts all
-    matches when the search API reports it.
+    matches when the search API reports it. Indico sets the order of matches
+    and may break ties differently per request, so a match can be repeated or
+    skipped where pages meet.
     """
     client = _client(instance)
 
@@ -1631,6 +1708,7 @@ async def search_events_by_keyword(
                 else None,
                 empty_hint="Try another keyword, or find_events_by_title with a "
                 "fragment of the event title.",
+                indico_order=True,
             )
         )
 
@@ -1653,6 +1731,7 @@ async def search_events_by_keyword(
             more=len(results) > limit,
             empty_hint="Try another keyword, or find_events_by_title with a "
             "fragment of the event title.",
+            indico_order=True,
         )
     )
 

@@ -48,6 +48,20 @@ appear when they apply. To get the next page, pass `next_offset` back as
 the UTC offset (`2024-07-22T19:00:00+02:00`), durations are `duration_minutes`
 and file sizes `size_bytes`. Fields with no value are left out.
 
+Listings that page through Indico's own order (`find_events_by_title`,
+`search_category_events`, `search_events_by_keyword`) make one request per page,
+and Indico orders events by start time (or search relevance) alone, breaking
+ties differently per request. An event tied with another can therefore be
+repeated or skipped where two pages meet, and a page with more to come says so
+in its `note`. `get_category_contributions` reads events in batches itself and
+breaks ties on event ID, so its pages keep one order. Two exceptions remain:
+when 50 or more events start at the same moment, the run cannot be read whole,
+so some of those events may be missing or repeated, and the page says so with
+`truncated: true` and a `note` naming the start time. And Indico applies the
+batch limit before it drops the events the token cannot see, so with restricted
+events in the category the scan can stop early
+([#46](https://github.com/cohm/indico-mcp/issues/46)).
+
 Every result is bounded. Listings take a `limit` (at most 200, lower for some
 tools) and an `offset` (at most 100000), and a page is also cut short to keep
 its JSON under 50 KB, in which case the `note` names the offset to continue
@@ -218,7 +232,7 @@ events in the range may be missing. Items are events: `id`, `title`, `type`,
   "offset": 0,
   "truncated": true,
   "next_offset": 2,
-  "note": "Showing 2 events (offset=0). Pass offset=2 to see more."
+  "note": "Showing 2 events (offset=0). Pass offset=2 to see more. Indico sets this order and may break ties differently between requests, so an event can be repeated or skipped where pages meet."
 }
 ```
 
@@ -332,7 +346,7 @@ are left out to keep listings compact; `get_event_details` has them.
   "offset": 0,
   "truncated": true,
   "next_offset": 2,
-  "note": "Showing 2 events (offset=0). Pass offset=2 to see more."
+  "note": "Showing 2 events (offset=0). Pass offset=2 to see more. Indico sets this order and may break ties differently between requests, so an event can be repeated or skipped where pages meet."
 }
 ```
 
@@ -440,7 +454,7 @@ events.
   "offset": 0,
   "truncated": true,
   "next_offset": 2,
-  "note": "Showing 2 of 73 events (offset=0). Pass offset=2 to see more."
+  "note": "Showing 2 of 73 events (offset=0). Pass offset=2 to see more. Indico sets this order and may break ties differently between requests, so an event can be repeated or skipped where pages meet."
 }
 ```
 
