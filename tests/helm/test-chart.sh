@@ -149,6 +149,8 @@ expect_line "pod does not mount a service account token" "      automountService
   "${DEPLOYMENT[@]}"
 expect_line "a created ServiceAccount does not automount its token" "automountServiceAccountToken: false" \
   "${SERVICE_ACCOUNT[@]}" --set serviceAccount.create=true
+expect_line "helm test pod does not mount a service account token" "  automountServiceAccountToken: false" \
+  "${TEST_POD[@]}"
 expect_line "helm test pod runs as non-root" "    runAsNonRoot: true" "${TEST_POD[@]}"
 expect_line "helm test pod has a read-only root filesystem" "        readOnlyRootFilesystem: true" \
   "${TEST_POD[@]}"
