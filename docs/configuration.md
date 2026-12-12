@@ -92,10 +92,10 @@ with `indp_`. The scopes Indico offers, by the labels on that page:
 | Everything (all methods)     | `full:everything`  | Not needed                                                                   |
 
 For reading, tick **Classic API (read only)**, and add **Everything (only GET)**
-if you need protected categories, keyword search or protected attachments. Add
-**Classic API (write only)** only if you want to book rooms; booking needs it in
-addition to **Classic API (read only)**, not instead of it. A read-only token
-that leaks cannot create bookings.
+if you need protected categories, keyword search or protected category
+attachments. Add **Classic API (write only)** only if you want to book rooms;
+booking needs it in addition to **Classic API (read only)**, not instead of it.
+A read-only token that leaks cannot create bookings.
 
 Almost every read goes through Indico's HTTP export API (`/export/…`), and
 Indico accepts exactly the `read:legacy_api` scope there. The "Everything"
@@ -115,8 +115,9 @@ protected content those need `read:everything`:
   (`/category/<id>/info`).
 - `search_events_by_keyword` (`/search/api/search`), which falls back to the
   export title search when the search API refuses the token.
-- `get_attachment_content` and `download_attachment`, which fetch attachment
-  URLs.
+- `get_attachment_content` and `download_attachment`, for attachments of a
+  category, which have no export route. Event attachments go through the export
+  API's file route, so `read:legacy_api` covers protected ones.
 
 In HTTP mode the token is also checked against `/api/user/`, which needs
 `read:user` or `read:everything`; see [HTTP deployment](http-deployment.md).

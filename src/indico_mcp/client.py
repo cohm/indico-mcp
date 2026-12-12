@@ -51,6 +51,24 @@ _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
+# Display path of an event attachment: on the event itself, a session, a
+# contribution or a subcontribution (indico/modules/attachments/blueprint.py).
+# The Classic API serves the same file at
+# /export/event/<event>/material/<folder>/<attachment>.bin (FileHook in
+# indico/web/http_api/hooks/file.py). Category attachments have no export route.
+_ATTACHMENT_PATH = (
+    r"/event/(?P<event>[0-9]+)/"
+    r"(?:sessions/[0-9]+/|contributions/[0-9]+/(?:subcontributions/[0-9]+/)?)?"
+    r"attachments/(?P<folder>[0-9]+)/(?P<attachment>[0-9]+)/[^/]+"
+)
+# The export refuses a token without read:legacy_api (an 'Everything' token,
+# which the display URL takes) with HTTP 400; on that answer alone the display
+# URL is tried. Any other answer, an access refusal or a 404 for a missing
+# attachment or a link included, is the export's final word.
+_EXPORT_FALLBACK_STATUS = 400
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
 # How <indico-url>/user/tokens/ labels each legacy scope. The "Everything"
 # scopes grant neither, so /export/ refuses them. A write (booking) also reads,
 # so it needs both.
@@ -82,6 +100,23 @@ def refuse_all_cookies() -> http.cookiejar.CookieJar:
     return http.cookiejar.CookieJar(
         policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[])
     )
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Return the scheme, host and port a URL connects to, for comparing origins.
+
+    The scheme is part of it, so a token never goes out over plain http to an
+    https instance, whatever port the URL names. Hostnames are case-insensitive
+    and an omitted port means the scheme's default, so
+    https://Indico.Example:443/ and https://indico.example/ match.
+    """
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port or _DEFAULT_PORTS.get(scheme)
+    except ValueError:  # a malformed port, which matches no configured host
+        port = None
+    return (scheme, parsed.hostname or "", port)
 
 
 def _json_body(resp: httpx.Response) -> dict[str, Any]:
@@ -209,6 +244,7 @@ class IndicoClient:
             instance.base_url
         )
         self._base_host = urlparse(instance.base_url).netloc
+        self._base_origin = _origin(instance.base_url)
         self._token_provider = token_provider or (lambda: instance.token)
         # The client is shared by every caller in HTTP mode, and so would be
         # its cookie jar: a session cookie Indico set on one caller's request
@@ -412,7 +448,9 @@ class IndicoClient:
         self._raise_for_indico_error(resp, context)
         return _success_body(resp, context)
 
-    async def _raise_for_download_error(self, resp: httpx.Response, url: str) -> None:
+    async def _raise_for_download_error(
+        self, resp: httpx.Response, url: str, scope: str | None
+    ) -> None:
         """Raise the IndicoError for a streamed download's error response.
 
         The error helper looks in the body for Indico's OAuth error, which sits
@@ -432,7 +470,66 @@ class IndicoClient:
             content=bytes(head[:_MAX_ERROR_BODY]),
             request=resp.request,
         )
-        self._raise_for_indico_error(bounded, f"file {url}", expect_json=False)
+        self._raise_for_indico_error(
+            bounded, f"file {url}", scope=scope, expect_json=False
+        )
+
+    def _attachment_export_url(self, path: str) -> str | None:
+        """Return the Classic API export URL for the event attachment at ``path``.
+
+        The export checks the token's access with its read:legacy_api scope
+        (the scope this server's tokens carry) and refuses an anonymous caller
+        with 403. The display URL accepts only an 'Everything' token, and sends
+        an anonymous caller to the login page.
+        """
+        base_path = urlparse(self._base_url).path.rstrip("/")
+        m = re.fullmatch(re.escape(base_path) + _ATTACHMENT_PATH, path)
+        if m is None:
+            return None
+        return (
+            f"{self._base_url}/export/event/{m['event']}/material/"
+            f"{m['folder']}/{m['attachment']}.bin"
+        )
+
+    def _check_final_host(self, resp: httpx.Response, url: str) -> None:
+        """Refuse a response that a redirect brought from another host."""
+        # Indico sends an anonymous caller asking for a protected file to its
+        # login page, which on an SSO instance then leaves for the SSO host.
+        login = f"{urlparse(self._base_url).path.rstrip('/')}/login"
+        if any(r.url.path.startswith(login) for r in resp.history):
+            raise self._protected_page_error(resp, url, "redirected to the login page")
+        # Belt-and-suspenders: verify no cross-host redirect occurred.
+        # httpx already strips the Authorization header on cross-host redirects
+        # (RFC behaviour), but we refuse the result anyway to avoid surprises.
+        final_host = urlparse(str(resp.url)).netloc
+        if final_host and _origin(str(resp.url)) != self._base_origin:
+            msg = (
+                f"Download redirected to an unexpected host '{final_host}'. "
+                "Refusing to process content from an untrusted host."
+            )
+            raise IndicoError(msg)
+
+    def _protected_page_error(
+        self, resp: httpx.Response, url: str, what: str
+    ) -> IndicoError:
+        """Return the error for a protected file that Indico answered with a page."""
+        # The first request's headers: httpx drops the token on a redirect to
+        # another host, such as an SSO login page.
+        first = resp.history[0] if resp.history else resp
+        has_token = "Authorization" in first.request.headers
+        access = (
+            "The token's owner may lack access, or the event needs an access key "
+            "or registration"
+            if has_token
+            else "No token is configured for this instance, so only public "
+            "content is accessible"
+        )
+        msg = (
+            f"Indico {what} for file {url}, so the file is protected. {access}. "
+            f"Open {url} in a browser signed in to Indico to get it. "
+            f"{self._credential_hint}"
+        )
+        return IndicoError(msg, 403, category="auth_required")
 
     async def download(
         self, url: str, max_size: int = 100 * 1024 * 1024
@@ -456,81 +553,100 @@ class IndicoClient:
         if parsed.scheme not in ("http", "https"):
             msg = f"Unsafe URL scheme '{parsed.scheme}' — only http/https downloads are allowed."
             raise IndicoError(msg, category="invalid_argument")
-        if parsed.netloc != self._base_host:
+        if _origin(url) != self._base_origin:
             msg = (
-                f"Download URL host '{parsed.netloc}' does not match the configured "
-                f"Indico instance '{self._base_host}'. Downloads are restricted to "
-                "the configured Indico host."
+                f"Download URL origin '{parsed.scheme}://{parsed.netloc}' does not "
+                f"match the configured Indico instance '{self._base_url}'. Downloads "
+                "are restricted to the configured Indico host and scheme."
             )
             raise IndicoError(msg, category="invalid_argument")
 
         # Stream the body so the size limit caps what is read into memory, not
         # only what is returned: a refused file is never held whole.
+        # An anonymous caller uses the display URL as given: an instance that
+        # requires an API key refuses an anonymous export even for a public file.
+        headers = self._auth_headers()
+        export_url = self._attachment_export_url(parsed.path) if headers else None
+        scope = "read:legacy_api" if export_url else None
         try:
-            async with self._http.stream(
-                "GET", url, headers=self._auth_headers()
-            ) as resp:
-                # Belt-and-suspenders: verify no cross-host redirect occurred.
-                # httpx already strips the Authorization header on cross-host redirects
-                # (RFC behaviour), but we refuse the result anyway to avoid surprises.
-                final_host = urlparse(str(resp.url)).netloc
-                if final_host and final_host != self._base_host:
-                    msg = (
-                        f"Download redirected to an unexpected host '{final_host}'. "
-                        "Refusing to process content from an untrusted host."
-                    )
-                    raise IndicoError(msg)
-
-                if not resp.is_success:
-                    await self._raise_for_download_error(resp, url)
-                self._raise_for_indico_error(resp, f"file {url}", expect_json=False)
-
-                # Extract filename from Content-Disposition header or URL.
-                # Use only the basename to prevent path-traversal via a crafted header.
-                filename = "download"
-                cd = resp.headers.get("content-disposition", "")
-                if "filename=" in cd:
-                    # Parse filename from header (handles both quoted and unquoted)
-                    for raw_part in cd.split(";"):
-                        part = raw_part.strip()
-                        if part.startswith("filename="):
-                            filename = part.split("=", 1)[1].strip().strip('"')
-                            break
-                else:
-                    # Fall back to last path segment of URL
-                    filename = url.rsplit("/", 1)[-1].split("?")[0] or filename
-
-                # Strip any directory components supplied by the server to prevent
-                # path-traversal when the filename is later used to build a file path.
-                filename = Path(filename).name
-                if filename in ("", "..", "."):
-                    filename = "download"
-
-                content_type = resp.headers.get(
-                    "content-type", "application/octet-stream"
-                )
-
-                def too_large(size: str, size_bytes: int) -> FileTooLargeError:
-                    return FileTooLargeError(
-                        f"File exceeds size limit ({size} > {max_size} bytes). "
-                        f"Open {url} in a browser signed in to Indico to get it instead.",
-                        filename=filename,
-                        content_type=content_type,
-                        size=size_bytes,
-                    )
-
-                declared = _declared_length(resp)
-                if declared > max_size:
-                    raise too_large(str(declared), declared)
-                buf = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    buf += chunk
-                    if len(buf) > max_size:
-                        msg = f"at least {len(buf)}"
-                        raise too_large(msg, len(buf))
-                content = bytes(buf)
+            if export_url:
+                async with self._http.stream(
+                    "GET", export_url, headers=headers
+                ) as resp:
+                    self._check_final_host(resp, url)
+                    if resp.status_code != _EXPORT_FALLBACK_STATUS:
+                        return await self._finish_download(resp, url, max_size, scope)
+            async with self._http.stream("GET", url, headers=headers) as resp:
+                self._check_final_host(resp, url)
+                return await self._finish_download(resp, url, max_size, scope)
         except httpx.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
+
+    async def _finish_download(
+        self, resp: httpx.Response, url: str, max_size: int, scope: str | None
+    ) -> DownloadResult:
+        """Read a streamed download response into a DownloadResult, or raise.
+
+        ``url`` is the URL the caller asked for: it names the file in errors
+        and supplies the filename when Indico sends none.
+        """
+        if not resp.is_success:
+            await self._raise_for_download_error(resp, url, scope)
+        self._raise_for_indico_error(
+            resp, f"file {url}", scope=scope, expect_json=False
+        )
+        # Indico sends every stored file with Content-Disposition; an HTML
+        # answer without one is its login, access-key or registration page.
+        if (
+            "text/html" in resp.headers.get("content-type", "")
+            and "content-disposition" not in resp.headers
+        ):
+            raise self._protected_page_error(
+                resp, url, "answered with a web page instead of the file"
+            )
+
+        # Extract filename from Content-Disposition header or URL.
+        # Use only the basename to prevent path-traversal via a crafted header.
+        filename = "download"
+        cd = resp.headers.get("content-disposition", "")
+        if "filename=" in cd:
+            # Parse filename from header (handles both quoted and unquoted)
+            for raw_part in cd.split(";"):
+                part = raw_part.strip()
+                if part.startswith("filename="):
+                    filename = part.split("=", 1)[1].strip().strip('"')
+                    break
+        else:
+            # Fall back to last path segment of URL
+            filename = url.rsplit("/", 1)[-1].split("?", maxsplit=1)[0] or filename
+
+        # Strip any directory components supplied by the server to prevent
+        # path-traversal when the filename is later used to build a file path.
+        filename = Path(filename).name
+        if filename in ("", "..", "."):
+            filename = "download"
+
+        content_type = resp.headers.get("content-type", "application/octet-stream")
+
+        def too_large(size: str, size_bytes: int) -> FileTooLargeError:
+            return FileTooLargeError(
+                f"File exceeds size limit ({size} > {max_size} bytes). "
+                f"Open {url} in a browser signed in to Indico to get it instead.",
+                filename=filename,
+                content_type=content_type,
+                size=size_bytes,
+            )
+
+        declared = _declared_length(resp)
+        if declared > max_size:
+            raise too_large(str(declared), declared)
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            buf += chunk
+            if len(buf) > max_size:
+                msg = f"at least {len(buf)}"
+                raise too_large(msg, len(buf))
+        content = bytes(buf)
 
         return DownloadResult(
             content=content,

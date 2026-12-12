@@ -92,7 +92,7 @@ async def test_api_404_status_code(client):
 
 @respx.mock
 async def test_download_relative_url_and_content_disposition(client):
-    route = respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(
+    route = respx.get(f"{BASE}/export/event/1/material/2/3.bin").mock(
         return_value=httpx.Response(
             200,
             content=b"%PDF",
@@ -278,7 +278,7 @@ async def test_download_finds_an_oauth_error_near_the_end_of_a_large_page(client
 @respx.mock
 async def test_download_size_limit_error_carries_the_file_metadata(client):
     # A caller that refuses the content can still tell the user what the file is.
-    respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(
+    respx.get(f"{BASE}/export/event/1/material/2/3.bin").mock(
         return_value=httpx.Response(
             200, content=b"x" * 11, headers={"content-type": "application/pdf"}
         )
@@ -290,6 +290,375 @@ async def test_download_size_limit_error_carries_the_file_metadata(client):
         "application/pdf",
         11,
     )
+
+
+# --- attachment downloads through the Classic API export --------------------
+
+# What Indico 3.3 sends, as seen on indico.cern.ch or read from its source
+# (indico/core/oauth/protector.py, indico/web/http_api/handlers.py).
+EXPORT_URL = f"{BASE}/export/event/1/material/2/3.bin"
+DISPLAY_URL = f"{BASE}/event/1/attachments/2/3/talk.pdf"
+PDF_RESPONSE = httpx.Response(
+    200,
+    content=b"%PDF",
+    headers={
+        "content-type": "application/pdf; charset=utf-8",
+        "content-disposition": "inline; filename=talk.pdf",
+    },
+)
+# The export, to a caller without access to the attachment.
+EXPORT_RESTRICTED = httpx.Response(
+    403, json={"message": "Access to this resource is restricted."}
+)
+# The export, to a token without read:legacy_api (an 'Everything' token):
+# Indico's HTML error page, with the OAuth error near its end.
+EXPORT_WRONG_SCOPE = httpx.Response(
+    400,
+    text=(
+        "<!DOCTYPE html><html><head><title>Bad Request</title></head><body>"
+        "<p>"
+        + "x" * 2_000
+        + "</p>"
+        + "<p>OAuth error: insufficient_scope: The request requires higher "
+        "privileges than provided by the access token.</p></body></html>"
+    ),
+    headers={"content-type": "text/html; charset=utf-8"},
+)
+# A display URL, to a token without an 'Everything' scope (a Classic API token).
+DISPLAY_WRONG_SCOPE = httpx.Response(
+    403,
+    json={
+        "error": "insufficient_scope",
+        "error_description": "The request requires higher privileges than "
+        "provided by the access token.",
+    },
+)
+# A display URL, to an 'Everything' token whose owner lacks access.
+DISPLAY_ACCESS_DENIED = httpx.Response(
+    403,
+    text="<!DOCTYPE html><html><body><h1>Access Denied</h1></body></html>",
+    headers={"content-type": "text/html; charset=utf-8"},
+)
+
+
+@respx.mock
+@pytest.mark.parametrize("base_path", ["", "/indico"])
+@pytest.mark.parametrize(
+    "scope",
+    ["", "contributions/20/", "contributions/20/subcontributions/30/", "sessions/40/"],
+)
+async def test_download_classic_token_gets_the_attachment_from_the_export(
+    base_path, scope
+):
+    base = BASE + base_path
+    c = IndicoClient(InstanceConfig(name="default", base_url=base, token="secret"))
+    export = respx.get(f"{base}/export/event/1/material/2/3.bin").mock(
+        return_value=PDF_RESPONSE
+    )
+    display = respx.get(f"{base}/event/1/{scope}attachments/2/3/talk.pdf").mock(
+        return_value=DISPLAY_WRONG_SCOPE
+    )
+    try:
+        result = await c.download(f"event/1/{scope}attachments/2/3/talk.pdf?download=1")
+    finally:
+        await c.aclose()
+    assert (result.content, result.filename, result.content_type) == (
+        b"%PDF",
+        "talk.pdf",
+        "application/pdf; charset=utf-8",
+    )
+    assert export.calls.last.request.headers["Authorization"] == "Bearer secret"
+    assert not export.calls.last.request.url.query
+    assert not display.called
+
+
+@respx.mock
+async def test_download_anonymous_caller_uses_the_display_url(anon_client):
+    # An instance that requires an API key answers an anonymous export with 403
+    # "API key is missing", even for a public file the display URL serves.
+    export = respx.get(EXPORT_URL).mock(
+        return_value=httpx.Response(403, json={"message": "API key is missing"})
+    )
+    display = respx.get(DISPLAY_URL).mock(return_value=PDF_RESPONSE)
+    assert (await anon_client.download(DISPLAY_URL)).content == b"%PDF"
+    assert not export.called
+    assert "Authorization" not in display.calls.last.request.headers
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "url", [DISPLAY_URL, f"{BASE}/category/5/attachments/2/3/talk.pdf"]
+)
+async def test_download_anonymous_login_redirect_is_auth_required(anon_client, url):
+    # Indico sends an anonymous caller asking for a protected file to its
+    # login page; that page must not come back as the file.
+    respx.get(url).mock(
+        return_value=httpx.Response(302, headers={"location": f"{BASE}/login/"})
+    )
+    respx.get(f"{BASE}/login/").mock(
+        return_value=httpx.Response(
+            200,
+            text="<html><body>Sign in</body></html>",
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await anon_client.download(url)
+    assert exc.value.status_code == 403
+    assert exc.value.category == "auth_required"
+    assert "No token is configured" in str(exc.value)
+
+
+@respx.mock
+async def test_download_login_redirect_to_an_sso_host_is_auth_required(anon_client):
+    # On indico.cern.ch the login chain ends on the SSO host: the caller needs
+    # to hear that the file is protected, not that the host was unexpected.
+    url = f"{BASE}/category/5/attachments/2/3/talk.pdf"
+    respx.get(url).mock(
+        return_value=httpx.Response(302, headers={"location": f"{BASE}/login/"})
+    )
+    respx.get(f"{BASE}/login/").mock(
+        return_value=httpx.Response(
+            302, headers={"location": "https://auth.example/openid-connect/auth"}
+        )
+    )
+    respx.get("https://auth.example/openid-connect/auth").mock(
+        return_value=httpx.Response(
+            200,
+            text="<html>Sign in to CERN</html>",
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await anon_client.download(url)
+    assert exc.value.category == "auth_required"
+    assert "unexpected host" not in str(exc.value)
+
+
+@respx.mock
+async def test_download_web_page_without_content_disposition_is_refused(client):
+    # An event with an access key answers its attachment URLs with the
+    # access-key form, as a 200 HTML page at the URL itself.
+    url = f"{BASE}/category/5/attachments/2/3/talk.pdf"
+    respx.get(url).mock(
+        return_value=httpx.Response(
+            200,
+            text='<html><form><input name="access_key"></form></html>',
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+    )
+    with pytest.raises(IndicoError) as exc:
+        await client.download(url)
+    assert exc.value.status_code == 403
+    assert exc.value.category == "auth_required"
+    assert "browser" in str(exc.value)  # the next step
+
+
+@respx.mock
+async def test_download_html_attachment_is_returned(client):
+    # Indico sends a stored HTML file as an attachment, never inline.
+    url = f"{BASE}/category/5/attachments/2/3/page.html"
+    respx.get(url).mock(
+        return_value=httpx.Response(
+            200,
+            text="<html>notes</html>",
+            headers={
+                "content-type": "text/html; charset=utf-8",
+                "content-disposition": "attachment; filename=page.html",
+            },
+        )
+    )
+    result = await client.download(url)
+    assert (result.filename, result.content) == ("page.html", b"<html>notes</html>")
+
+
+@respx.mock
+async def test_download_classic_token_without_access_is_forbidden(client):
+    respx.get(EXPORT_URL).mock(return_value=EXPORT_RESTRICTED)
+    display = respx.get(DISPLAY_URL).mock(return_value=DISPLAY_WRONG_SCOPE)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(DISPLAY_URL)
+    assert exc.value.status_code == 403
+    assert exc.value.category == "forbidden"
+    assert not display.called
+
+
+@respx.mock
+async def test_download_everything_token_falls_back_to_the_display_url(client):
+    export = respx.get(EXPORT_URL).mock(return_value=EXPORT_WRONG_SCOPE)
+    display = respx.get(DISPLAY_URL).mock(return_value=PDF_RESPONSE)
+    result = await client.download(DISPLAY_URL)
+    assert result.content == b"%PDF"
+    assert export.call_count == display.call_count == 1
+    assert display.calls.last.request.headers["Authorization"] == "Bearer secret"
+
+
+@respx.mock
+async def test_download_everything_token_without_access_keeps_the_display_403(client):
+    respx.get(EXPORT_URL).mock(return_value=EXPORT_WRONG_SCOPE)
+    respx.get(DISPLAY_URL).mock(return_value=DISPLAY_ACCESS_DENIED)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(DISPLAY_URL)
+    assert exc.value.status_code == 403
+    assert exc.value.category == "forbidden"
+
+
+@respx.mock
+async def test_download_token_with_neither_scope_is_told_which_token_it_needs(client):
+    respx.get(EXPORT_URL).mock(return_value=EXPORT_WRONG_SCOPE)
+    respx.get(DISPLAY_URL).mock(return_value=DISPLAY_WRONG_SCOPE)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(DISPLAY_URL)
+    assert exc.value.category == "insufficient_scope"
+    assert "read:legacy_api" in str(exc.value)
+    assert "Classic API (read only)" in str(exc.value)
+
+
+@respx.mock
+async def test_download_export_404_is_not_found_without_fallback(client):
+    # The export answers 404 only for a missing attachment or a link, neither
+    # of which the display URL would serve as a file.
+    respx.get(EXPORT_URL).mock(
+        return_value=httpx.Response(404, json={"message": "File not found"})
+    )
+    display = respx.get(DISPLAY_URL).mock(return_value=DISPLAY_WRONG_SCOPE)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(DISPLAY_URL)
+    assert (exc.value.status_code, exc.value.category) == (404, "not_found")
+    assert not display.called
+
+
+@respx.mock
+async def test_download_export_server_error_is_reported_without_fallback(client):
+    respx.get(EXPORT_URL).mock(return_value=httpx.Response(503))
+    display = respx.get(DISPLAY_URL).mock(return_value=PDF_RESPONSE)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(DISPLAY_URL)
+    assert exc.value.category == "upstream_unavailable"
+    assert not display.called
+
+
+@respx.mock
+async def test_download_category_attachment_uses_its_display_url(client):
+    # Category attachments have no Classic API export route.
+    url = f"{BASE}/category/5/attachments/2/3/talk.pdf"
+    display = respx.get(url).mock(return_value=PDF_RESPONSE)
+    result = await client.download(url)
+    assert result.content == b"%PDF"
+    assert len(respx.calls) == display.call_count == 1
+
+
+@respx.mock
+async def test_download_category_attachment_refusal_is_not_retried(client):
+    url = f"{BASE}/category/5/attachments/2/3/talk.pdf"
+    respx.get(url).mock(return_value=DISPLAY_WRONG_SCOPE)
+    with pytest.raises(IndicoError) as exc:
+        await client.download(url)
+    assert exc.value.category == "insufficient_scope"
+    assert len(respx.calls) == 1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/event/1/attachments/2/3/talk.pdf/extra",
+        "/event/1/attachments/2/3/",
+        "/event/1/material/2/3.pdf",
+        "/indico/event/1/attachments/2/3/talk.pdf",
+    ],
+)
+async def test_download_other_paths_use_the_url_as_given(client, path):
+    route = respx.get(BASE + path).mock(return_value=httpx.Response(200, content=b"x"))
+    assert (await client.download(path)).content == b"x"
+    assert len(respx.calls) == route.call_count == 1
+
+
+@respx.mock
+async def test_download_export_cross_host_redirect_is_refused(client):
+    respx.get(EXPORT_URL).mock(
+        return_value=httpx.Response(302, headers={"location": "https://evil.example/f"})
+    )
+    evil = respx.get("https://evil.example/f").mock(return_value=PDF_RESPONSE)
+    display = respx.get(DISPLAY_URL).mock(return_value=PDF_RESPONSE)
+    with pytest.raises(IndicoError, match=r"unexpected host 'evil\.example'"):
+        await client.download(DISPLAY_URL)
+    assert "Authorization" not in evil.calls.last.request.headers
+    assert not display.called
+
+
+@respx.mock
+async def test_download_export_cross_host_redirect_is_refused_before_fallback(client):
+    # A foreign host's 404 must not count as the export's own 404.
+    respx.get(EXPORT_URL).mock(
+        return_value=httpx.Response(302, headers={"location": "https://evil.example/f"})
+    )
+    respx.get("https://evil.example/f").mock(return_value=httpx.Response(404))
+    display = respx.get(DISPLAY_URL).mock(return_value=PDF_RESPONSE)
+    with pytest.raises(IndicoError, match="unexpected host"):
+        await client.download(DISPLAY_URL)
+    assert not display.called
+
+
+@respx.mock
+async def test_download_size_limit_applies_to_the_export_response(client):
+    body = CountingStream(chunks=250)
+    respx.get(EXPORT_URL).mock(
+        return_value=httpx.Response(
+            200, headers={"content-length": "1000"}, stream=body
+        )
+    )
+    with pytest.raises(FileTooLargeError) as exc:
+        await client.download(DISPLAY_URL, max_size=10)
+    assert exc.value.size == 1000
+    assert body.read == 0
+    assert DISPLAY_URL in str(exc.value)  # the browser hint names the display URL
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://INDICO.example/event/1/attachments/2/3/talk.pdf",
+        "https://indico.example:443/event/1/attachments/2/3/talk.pdf",
+    ],
+)
+async def test_download_host_comparison_ignores_case_and_default_port(client, url):
+    export = respx.get(EXPORT_URL).mock(return_value=PDF_RESPONSE)
+    assert (await client.download(url)).content == b"%PDF"
+    assert export.called
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://indico.example/category/5/attachments/2/3/talk.pdf",
+        "http://indico.example:443/category/5/attachments/2/3/talk.pdf",
+    ],
+)
+async def test_download_rejects_plain_http_on_an_https_instance(client, url):
+    # The token must never travel unencrypted, whatever port the URL names.
+    with pytest.raises(IndicoError, match="does not match") as exc:
+        await client.download(url)
+    assert "'http://indico.example" in str(exc.value)  # the scheme is named
+    assert exc.value.category == "invalid_argument"
+    assert not respx.calls
+
+
+@respx.mock
+async def test_download_rejects_https_on_port_80_of_an_http_instance():
+    c = IndicoClient(
+        InstanceConfig(name="default", base_url="http://indico.example", token="t")
+    )
+    try:
+        with pytest.raises(IndicoError, match="does not match"):
+            await c.download(
+                "https://indico.example:80/category/5/attachments/2/3/a.pdf"
+            )
+    finally:
+        await c.aclose()
+    assert not respx.calls
 
 
 # --- per-request token ----------------------------------------------------
@@ -323,7 +692,7 @@ async def test_token_provider_is_consulted_on_every_request():
         (
             "download",
             f"{BASE}/event/1/attachments/2/3/f.pdf",
-            f"{BASE}/event/1/attachments/2/3/f.pdf",
+            f"{BASE}/export/event/1/material/2/3.bin",
         ),
     ],
 )

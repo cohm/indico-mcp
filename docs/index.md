@@ -26,13 +26,23 @@ The server reads Indico through the
 [HTTP Export API](https://docs.getindico.io/en/stable/http-api/) (`/export/`),
 with `detail=contributions` and `detail=sessions` for structured agenda data. A
 few tools use Indico's web endpoints instead: category search and info, the
-search API, attachment downloads, and `/api/user/` for the token's owner.
-`book_room` posts to the legacy room booking API. Every request authenticates
-with `Authorization: Bearer <token>`.
+search API, category attachment downloads, and `/api/user/` for the token's
+owner. `book_room` posts to the legacy room booking API. Every request
+authenticates with `Authorization: Bearer <token>`.
 
 File attachments are discovered via the `folders` structure included in the
 export API response, which provides direct download URLs, filenames, content
-types, and sizes. Downloads are authenticated with the same Bearer token.
+types, and sizes. Downloads are authenticated with the same Bearer token. With a
+token, an event attachment (on an event, session, contribution or
+subcontribution) is fetched through the Classic API file export
+(`/export/event/<event>/material/<folder>/<attachment>.bin`), which checks the
+token against the attachment. So the Classic API token the other tools need is
+enough for protected files too. If the export refuses the token's scope (a token
+with only the "Everything" scopes), the server makes one more request, to the
+attachment's own URL. Without a token, and for category attachments, which have
+no export route, the attachment's own URL is fetched directly. When Indico
+answers that URL with its login, access-key or registration page instead of the
+file, the tool reports `[auth_required]` and gives the URL to open in a browser.
 `download_attachment` saves them locally (to a temp directory by default, or a
 specified path), up to 100 MB; `get_attachment_content` returns them inside the
 response instead, up to 2 MB.
