@@ -225,6 +225,18 @@ async def test_download_refuses_a_declared_oversize_body_without_reading_it(clie
 
 
 @respx.mock
+@pytest.mark.parametrize("length", ["abc", "-5", "1, 2"])
+async def test_download_treats_a_malformed_content_length_as_unknown(client, length):
+    respx.get(f"{BASE}/f").mock(
+        return_value=httpx.Response(
+            200, headers={"content-length": length}, stream=CountingStream(chunks=1)
+        )
+    )
+    result = await client.download(f"{BASE}/f", max_size=10)
+    assert result.content == b"x" * 4
+
+
+@respx.mock
 async def test_download_stops_reading_an_undeclared_body_once_past_the_limit(client):
     # No Content-Length (chunked transfer): the limit must cap what is read,
     # not only what is returned (AF guide B1).

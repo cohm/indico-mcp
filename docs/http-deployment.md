@@ -50,6 +50,7 @@ Before any tool runs, the server checks it with `GET <base_url>/api/user/`:
 | ------------------------------------------------------------- | --------------------------------------- |
 | 200 with a user record                                        | the request is served as that user      |
 | 401 or 403, or `200 null` (no identity)                       | **401** `invalid_token`                 |
+| (not asked: the token has non-ASCII characters)               | **401** `invalid_token`                 |
 | no `Authorization` header at all                              | **401** with `WWW-Authenticate: Bearer` |
 | network error, 5xx, a redirect, a non-JSON or malformed reply | **503** `temporarily_unavailable`       |
 
@@ -71,12 +72,16 @@ www-authenticate: Bearer error="invalid_token", error_description="Authenticatio
 $ # with INDICO_BASE_URL pointing at a host that does not answer
 HTTP/1.1 503 Service Unavailable
 
-{"error":"temporarily_unavailable","error_description":"Network error verifying token at https://127.0.0.1:9/api/user/: All connection attempts failed"}
+{"error":"temporarily_unavailable","error_description":"Indico could not be reached to check the token. This is likely transient: retry in a few seconds."}
 ```
 
-Redirects are not followed during the check, so the token is never sent to
-another host; a wrong base URL that redirects shows up as a 503 naming the
-redirect target.
+The 503 body is the same whatever the cause; the server log names it (for
+example
+`Network error verifying token at https://127.0.0.1:9/api/user/: All connection attempts failed`),
+so internal URLs never reach an unauthenticated caller. Redirects are not
+followed during the check, so the token is never sent to another host; a wrong
+base URL that redirects shows up as a 503 whose log line names the redirect
+target.
 
 ### Scopes
 
