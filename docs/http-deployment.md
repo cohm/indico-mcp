@@ -37,8 +37,10 @@ $ INDICO_BASE_URL=https://indico.cern.ch INDICO_TOKEN=indp_... indico-mcp --tran
 indico-mcp: error: HTTP mode authenticates each caller with their own token; unset INDICO_TOKEN (or INDICO_<NAME>_TOKEN) so no shared token is served.
 ```
 
-A `.env` file in the working directory is read in HTTP mode too, so make sure it
-does not set a token.
+HTTP mode reads `.env` from the working directory too, and only from there; a
+`.env` in a parent directory is ignored, so an unrelated file such as `~/.env`
+cannot set `INDICO_BASE_URL`. Make sure the working directory's `.env` sets no
+token. Variables set in the environment win over the file.
 
 ## Bearer verification
 
