@@ -406,6 +406,15 @@ def test_cli_rejects_bad_http_configuration_with_usage_error(monkeypatch, capsys
     assert server.app.auth is None
 
 
+def test_cli_rejects_a_bad_request_timeout_with_usage_error(monkeypatch, capsys):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_REQUEST_TIMEOUT", "soon")
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--transport", "http"])
+    assert exc.value.code == 2
+    assert "INDICO_REQUEST_TIMEOUT" in capsys.readouterr().err
+
+
 # --- tools that are unsafe on a shared server ------------------------------
 
 

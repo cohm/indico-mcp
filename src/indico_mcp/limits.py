@@ -31,10 +31,9 @@ if TYPE_CHECKING:
 # Tool calls one caller may have running at once, and the server in all.
 PER_CALLER_CONCURRENCY = 4
 TOTAL_CONCURRENCY = 16
-# How long an excess call waits for both slots together before it is refused:
-# well below the 30 s a gateway such as the AF MCP broker allows a tool call.
-# With the client's 20 s budget for one read (client._READ_BUDGET_SECONDS), a
-# call that gets its slots and makes one read still finishes within it.
+# How long an excess call waits for both slots together before it is refused.
+# A gateway's per-tool timeout must exceed this plus INDICO_REQUEST_TIMEOUT for
+# a call that makes one Indico request (docs/http-deployment.md).
 WAIT_SECONDS = 5.0
 
 

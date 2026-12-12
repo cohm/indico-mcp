@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import InstanceConfig
+from .config import DEFAULT_REQUEST_TIMEOUT, InstanceConfig
 from .errors import ErrorCategory
 
 # A query-string value. None means "omit": the request methods drop it.
@@ -54,14 +54,11 @@ _RETRYABLE_ERRORS = (
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 
 # Each step of a request has its own timeout: 5 s for each connect step (TCP,
-# then TLS), 15 s for each wait for data. They bound single steps, not the
-# whole request: a slow trickle of data never trips the read timeout.
-_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
-# What does bound it: one read, its retry and the whole body included, gets at
-# most this long. With the 5 s concurrency slot wait before it (limits.py) a
-# call that makes one read stays under the 30 s a gateway such as the AF MCP
-# broker allows a tool call by default.
-_READ_BUDGET_SECONDS = 20.0
+# then TLS), 45 s for each wait for data (a cold export of a large category on
+# indico.cern.ch takes 16-19 s to its first byte). They bound single steps, not
+# the whole request: a slow trickle of data never trips the read timeout. The
+# client's request_timeout (INDICO_REQUEST_TIMEOUT) bounds the whole request.
+_TIMEOUT = httpx.Timeout(45.0, connect=5.0)
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
@@ -210,6 +207,7 @@ class IndicoClient:
         token_provider: Callable[[], str | None] | None = None,
         *,
         credential_hint: str | None = None,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
     ) -> None:
         """Create a client for ``instance``.
 
@@ -217,7 +215,11 @@ class IndicoClient:
         omitted, the instance's configured token is used. The HTTP transport
         passes a provider that returns the calling user's own token, so one
         client serves many users without ever holding a shared credential.
+
+        request_timeout: seconds one request may take in all, retry and whole
+        body included.
         """
+        self.request_timeout = request_timeout
         self._base_url = instance.base_url
         self._credential_hint = credential_hint or default_credential_hint(
             instance.base_url
@@ -356,15 +358,15 @@ class IndicoClient:
         """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3).
 
         The whole read, retry and body included, is bounded by
-        _READ_BUDGET_SECONDS.
+        request_timeout.
         """
         try:
-            async with asyncio.timeout(_READ_BUDGET_SECONDS):
+            async with asyncio.timeout(self.request_timeout):
                 return await self._read_with_retry(url, params)
         except TimeoutError:
             msg = (
                 f"Indico at {self._base_url} did not answer within "
-                f"{_READ_BUDGET_SECONDS:g} s. {_TRANSIENT}"
+                f"{self.request_timeout:g} s. {_TRANSIENT}"
             )
             raise IndicoError(msg, category="upstream_unavailable") from None
 
@@ -389,7 +391,7 @@ class IndicoClient:
                 failure = resp
             # A second attempt needs at least a connect and the pause; with
             # less budget left, report the first failure rather than be cut off.
-            left = _READ_BUDGET_SECONDS - (loop.time() - started)
+            left = self.request_timeout - (loop.time() - started)
             if left < (_TIMEOUT.connect or 0) + _RETRY_DELAY_SECONDS:
                 break
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
@@ -502,12 +504,12 @@ class IndicoClient:
             raise IndicoError(msg, category="invalid_argument")
 
         # Stream the body so the size limit caps what is read into memory, not
-        # only what is returned: a refused file is never held whole. The read
-        # budget bounds the request and the whole body, as for _read; a
-        # download is never retried.
+        # only what is returned: a refused file is never held whole.
+        # request_timeout bounds the request and the whole body, as for _read;
+        # a download is never retried.
         try:
             async with (
-                asyncio.timeout(_READ_BUDGET_SECONDS),
+                asyncio.timeout(self.request_timeout),
                 self._http.stream("GET", url, headers=self._auth_headers()) as resp,
             ):
                 # Belt-and-suspenders: verify no cross-host redirect occurred.
@@ -574,7 +576,7 @@ class IndicoClient:
         except TimeoutError:
             msg = (
                 f"The file at {url} was too slow to fetch: Indico did not send it "
-                f"within {_READ_BUDGET_SECONDS:g} s. This is likely transient: try "
+                f"within {self.request_timeout:g} s. This is likely transient: try "
                 "again in a few seconds, or open the URL in a browser signed in to "
                 "Indico to get it instead."
             )
