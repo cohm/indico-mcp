@@ -78,7 +78,10 @@ development uses pixi only.
 ## Quick start
 
 Point the server at your Indico instance with environment variables, for example
-in the `env` block of your MCP client configuration:
+in the `env` block of your MCP client configuration, or in a `.env` file (copy
+`.env.example`) in the directory the server is started from. Only that
+directory's `.env` is read, and variables already in the environment win over
+it:
 
 ```bash
 INDICO_BASE_URL=https://indico.cern.ch

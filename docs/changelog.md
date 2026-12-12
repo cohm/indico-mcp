@@ -81,6 +81,29 @@ outputs changed shape in #20, #21 and #22.
   are listed in [Troubleshooting](troubleshooting.md#error-categories). Clients
   that matched on the old error text need updating.
 
+### Breaking changes to deployment
+
+- The server reads `.env` only from the directory it is started in, and
+  variables already set in the environment take precedence over the file (#43).
+  It used to search upward from the installed module's directory, so a source
+  checkout found the repository's `.env` from any working directory. An MCP
+  client that starts the server in another directory (Claude Desktop, for
+  example) has to set the server's `cwd`, or pass the variables in the `env`
+  block of its server configuration.
+- One Indico request may now take up to `INDICO_REQUEST_TIMEOUT` seconds in
+  total (default 60), its retry and whole body included (#38). A gateway's
+  per-tool timeout must be above `INDICO_REQUEST_TIMEOUT` plus 5 s, for example
+  `timeout_seconds: 90` with the default. A 30 s gateway timeout cuts calls off
+  before the server can report why. See
+  [HTTP deployment](http-deployment.md#limits).
+
+### Install requirements
+
+- fastmcp 4.2.0 or later (it was 4.0.4) (#39).
+- The pixi environments need glibc 2.34 or later on Linux, because fastmcp 4.2
+  depends on `caio` 0.12, which requires it (#39). The Helm chart's pixi image
+  has glibc 2.35.
+
 ### New
 
 - HTTP transport (`--transport http`) for shared deployments. Each request
@@ -92,6 +115,11 @@ outputs changed shape in #20, #21 and #22.
 - `get_attachment_content` returns a file's contents inline, for HTTP mode,
   where `download_attachment` is hidden.
 - Concurrent tool calls are limited per caller (4) and per server process (16).
+- `INDICO_REQUEST_TIMEOUT` (default 60 s) bounds one Indico request in total
+  (#38). Each step has its own timeout: 5 s per connect step and 45 s per wait
+  for data (both were 30 s). Reads of Indico's JSON endpoints are retried once
+  after a connection reset, as after a failed connect. Attachment downloads are
+  never retried.
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
 
 ### Helm chart version
