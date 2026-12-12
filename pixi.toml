@@ -6,6 +6,11 @@ platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64"]
 preview = ["pixi-build"]
 exclude-newer = "7d"
 
+[system-requirements]
+# glibc >= 2.34: fastmcp >= 4.2 needs aiofile >= 3.12.3, whose caio >= 0.12
+# requires it (on linux-aarch64 the solver otherwise falls back to fastmcp 4.1).
+libc = "2.34"
+
 [dependencies]
 indico-mcp = { path = "./" }
 
@@ -23,7 +28,7 @@ hatchling = ">=1.26"
 hatch-vcs = ">=0.4"
 
 [package.run-dependencies]
-fastmcp = ">=4.0.4,<5"
+fastmcp = ">=4.2.0,<5"
 httpx = ">=0.27"
 python-dotenv = ">=1.0"
 pydantic = ">=2.12"

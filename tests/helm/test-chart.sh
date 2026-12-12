@@ -9,7 +9,7 @@ APP_VERSION="$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "${CHART}/Chart.yaml")"
 failures=0
 
 render() {
-  # Release name indico-mcp, as at the AF: fullname collapses to indico-mcp.
+  # Release name indico-mcp, so fullname collapses to indico-mcp.
   helm template indico-mcp "${CHART}" "$@"
 }
 
@@ -37,6 +37,15 @@ expect_line() {
   elif grep -qxF -- "${line}" <<<"${output}"; then pass "${desc}"; else fail "${desc}"; fi
 }
 
+# expect_match <description> <extended regex for a whole line> <helm template args...>
+expect_match() {
+  local desc="$1" pattern="$2" output
+  shift 2
+  if ! output="$(render "$@")"; then
+    fail "${desc} (render failed)"
+  elif grep -qxE -- "${pattern}" <<<"${output}"; then pass "${desc}"; else fail "${desc}"; fi
+}
+
 # expect_absent <description> <needle> <helm template args...>
 expect_absent() {
   local desc="$1" needle="$2" output
@@ -60,6 +69,8 @@ expect_render_error() {
 }
 
 SERVICE=(--show-only templates/service.yaml)
+SERVICE_ACCOUNT=(--show-only templates/serviceaccount.yaml)
+INGRESS=(--show-only templates/ingress.yaml --set ingress.enabled=true --set ingress.host=indico-mcp.example.com)
 TEST_POD=(--show-only templates/tests/test-healthz.yaml)
 DEPLOYMENT=(--show-only templates/deployment.yaml)
 CONFIGMAP=(--show-only templates/configmap.yaml)
@@ -134,12 +145,31 @@ expect_line "extraVolumes are rendered" "          name: ca-bundle" "${DEPLOYMEN
   --set 'extraVolumes[0].name=ca-bundle' --set 'extraVolumes[0].configMap.name=ca'
 expect_line "extraVolumeMounts are rendered" "            - mountPath: /etc/ca" "${DEPLOYMENT[@]}" \
   --set 'extraVolumeMounts[0].name=ca-bundle' --set 'extraVolumeMounts[0].mountPath=/etc/ca'
+expect_line "pod does not mount a service account token" "      automountServiceAccountToken: false" \
+  "${DEPLOYMENT[@]}"
+expect_line "a created ServiceAccount does not automount its token" "automountServiceAccountToken: false" \
+  "${SERVICE_ACCOUNT[@]}" --set serviceAccount.create=true
+expect_line "helm test pod does not mount a service account token" "  automountServiceAccountToken: false" \
+  "${TEST_POD[@]}"
 expect_line "helm test pod runs as non-root" "    runAsNonRoot: true" "${TEST_POD[@]}"
 expect_line "helm test pod has a read-only root filesystem" "        readOnlyRootFilesystem: true" \
   "${TEST_POD[@]}"
 
-# Service and labels: what flux_apps' NetworkPolicy and the AF gateway's
-# http://indico-mcp.mcp.svc.cluster.local:80/mcp expect.
+# Images are pinned by digest (tag@sha256:<64 hex>), so a re-pushed tag
+# cannot change what runs.
+DIGEST='@sha256:[0-9a-f]{64}'
+expect_match "init container pixi image is pinned by digest" \
+  "          image: \"ghcr\.io/prefix-dev/pixi:[^@\"]+${DIGEST}\"" "${DEPLOYMENT[@]}"
+if [[ "$(render "${DEPLOYMENT[@]}" | grep -cE "image: \"ghcr\.io/prefix-dev/pixi:[^@\"]+${DIGEST}\"")" == 2 ]]; then
+  pass "init and main containers both use the pinned pixi image"
+else
+  fail "init and main containers both use the pinned pixi image"
+fi
+expect_match "helm test pod busybox image is pinned by digest" \
+  "      image: busybox:[^@]+${DIGEST}" "${TEST_POD[@]}"
+
+# Service and labels: what a NetworkPolicy selecting the pods and a gateway
+# calling http://indico-mcp.<namespace>.svc.cluster.local:80/mcp expect.
 expect_line "service is named after the release" "  name: indico-mcp" "${SERVICE[@]}"
 expect_line "fullnameOverride renames the service" "  name: indico" "${SERVICE[@]}" \
   --set fullnameOverride=indico
@@ -152,6 +182,26 @@ expect_contains "selector has app.kubernetes.io/instance" "app.kubernetes.io/ins
 expect_absent "no Ingress by default" "kind: Ingress"
 expect_contains "ingress.enabled renders an Ingress" "kind: Ingress" \
   --set ingress.enabled=true --set ingress.host=indico-mcp.example.com
+expect_absent "no ingressClassName by default" "ingressClassName" "${INGRESS[@]}"
+expect_line "ingress.className sets ingressClassName" "  ingressClassName: nginx" "${INGRESS[@]}" \
+  --set ingress.className=nginx
+expect_absent "no Ingress annotations by default" "annotations:" "${INGRESS[@]}"
+expect_contains "ingress.annotations are rendered" "cert-manager.io/cluster-issuer: letsencrypt-prod" \
+  "${INGRESS[@]}" --set 'ingress.annotations.cert-manager\.io/cluster-issuer=letsencrypt-prod'
+# NOTES.txt is not part of `helm template`, so render it with a client-side dry run.
+notes() { helm install indico-mcp "${CHART}" --dry-run=client "$@" | sed -n '/^NOTES:/,$p'; }
+if notes --set ingress.enabled=true --set ingress.host=indico-mcp.example.com |
+  grep -qF "TLS uses the Secret indico-mcp-tls. It must exist"; then
+  pass "NOTES warn that the Ingress TLS Secret must exist"
+else
+  fail "NOTES warn that the Ingress TLS Secret must exist"
+fi
+if notes --set ingress.enabled=true --set ingress.host=indico-mcp.example.com \
+  --set ingress.tls.enabled=false | grep -qF "TLS uses the Secret"; then
+  fail "no TLS Secret warning when Ingress TLS is off"
+else
+  pass "no TLS Secret warning when Ingress TLS is off"
+fi
 expect_render_error "ingress.enabled requires ingress.host" "requires ingress.host" --set ingress.enabled=true
 expect_absent "no NetworkPolicy" "kind: NetworkPolicy"
 

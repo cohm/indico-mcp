@@ -48,13 +48,28 @@ and
 
 ## Installation
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.11+. Install it from PyPI:
 
 ```bash
-git clone https://github.com/cohm/indico-mcp.git
-cd indico-mcp
-uv sync
+pip install indico-mcp
 ```
+
+or run it without installing, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx indico-mcp
+```
+
+Before the first PyPI release, install from GitHub instead:
+
+```bash
+pip install git+https://github.com/cohm/indico-mcp
+uvx --from git+https://github.com/cohm/indico-mcp indico-mcp
+```
+
+To work on the code itself, see
+[Contributing](https://indico-mcp.readthedocs.io/en/latest/contributing/):
+development uses pixi only.
 
 <!-- --8<-- [end:installation] -->
 
@@ -62,9 +77,8 @@ uv sync
 
 ## Quick start
 
-Point the server at your Indico instance in a `.env` file in the project
-directory (copy `.env.example`), or in the `env` block of your MCP client
-configuration:
+Point the server at your Indico instance with environment variables, for example
+in the `env` block of your MCP client configuration:
 
 ```bash
 INDICO_BASE_URL=https://indico.cern.ch
@@ -81,7 +95,7 @@ write access and room booking are covered in
 Add it to Claude Code:
 
 ```bash
-claude mcp add indico -- uv run --directory /path/to/indico-mcp indico-mcp
+claude mcp add indico -- uvx indico-mcp
 ```
 
 or to any MCP client's configuration (`~/.claude.json`, Claude Desktop settings,
@@ -91,8 +105,8 @@ or to any MCP client's configuration (`~/.claude.json`, Claude Desktop settings,
 {
   "mcpServers": {
     "indico": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/indico-mcp", "indico-mcp"],
+      "command": "uvx",
+      "args": ["indico-mcp"],
       "env": {
         "INDICO_BASE_URL": "https://indico.cern.ch",
         "INDICO_TOKEN": "indp_xxx"
@@ -108,7 +122,7 @@ Then ask your agent to run `whoami` to check the token, and try something like
 To serve many users over the network instead, each with their own Indico token:
 
 ```bash
-INDICO_BASE_URL=https://indico.cern.ch uv run indico-mcp --transport http --host 0.0.0.0 --port 8000 --read-only
+INDICO_BASE_URL=https://indico.cern.ch indico-mcp --transport http --host 0.0.0.0 --port 8000 --read-only
 ```
 
 See

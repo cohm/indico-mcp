@@ -29,7 +29,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-  "fastmcp>=4.0.4,<5",
+  "fastmcp>=4.2.0,<5",
   "httpx>=0.27",
   "python-dotenv>=1.0",
   "pydantic>=2.12",  # Field(exclude_if=...) on result models

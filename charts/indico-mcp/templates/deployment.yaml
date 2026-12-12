@@ -30,6 +30,8 @@ spec:
       {{- if or .Values.serviceAccount.create .Values.serviceAccount.name }}
       serviceAccountName: {{ include "indico-mcp.serviceAccountName" . }}
       {{- end }}
+      # indico-mcp never calls the Kubernetes API.
+      automountServiceAccountToken: false
       {{- with .Values.podSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}
