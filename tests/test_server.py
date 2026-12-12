@@ -466,12 +466,70 @@ async def test_search_events_by_keyword_falls_back_to_title_search(status):
     # read:everything scope (e.g. a Classic API-only token).
     respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(status))
     legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result([{"id": "5", "title": "Higgs"}])
+    )
+    respx.get(f"{BASE}/export/event/5.json").mock(
         return_value=export_result([raw_event(5, "Higgs", 1)])
     )
 
     result = await server.search_events_by_keyword("higgs", limit=2)
 
     assert [e.id for e in result.items] == [5]
+    assert legacy.calls.last.request.url.params["limit"] == "3"
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_fallback_enriches_rows():
+    # The title search returns little more than IDs; the event export adds the
+    # category, dates and the rest, as in find_events_by_title.
+    respx.get(f"{BASE}/search/api/search").mock(
+        return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
+    )
+    respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result(
+            [{"id": "7", "title": "Higgs 7"}, {"id": "5", "title": "Higgs 5"}]
+        )
+    )
+    details = respx.get(f"{BASE}/export/event/7-5.json").mock(
+        return_value=export_result(
+            [raw_event(5, "Higgs 5", 2), raw_event(7, "Higgs 7", 1)]
+        )
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=5)
+
+    assert details.called
+    assert [(e.id, e.category_id, e.start) for e in result.items] == [
+        (7, 1, "2024-07-17T09:00:00+00:00"),
+        (5, 2, "2024-07-17T09:00:00+00:00"),
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_search_events_by_keyword_fallback_offsets_skip_dropped_events():
+    # Event 6 is a title match the export drops (deleted or protected); offsets
+    # count title matches, not events shown.
+    respx.get(f"{BASE}/search/api/search").mock(return_value=httpx.Response(405))
+    legacy = respx.get(f"{BASE}/export/event/search/higgs.json").mock(
+        return_value=export_result(
+            [
+                {"id": "7", "title": "a"},
+                {"id": "6", "title": "b"},
+                {"id": "5", "title": "c"},
+            ]
+        )
+    )
+    respx.get(f"{BASE}/export/event/7-6-5.json").mock(
+        return_value=export_result([raw_event(5, "c", 1), raw_event(7, "a", 1)])
+    )
+
+    result = await server.search_events_by_keyword("higgs", limit=2, offset=4)
+
+    assert [e.id for e in result.items] == [7, 5]
+    # All three matches fetched were checked, so the next page starts after them.
+    assert (result.truncated, result.next_offset) == (True, 7)
     assert legacy.calls.last.request.url.params["limit"] == "3"
 
 
@@ -528,6 +586,154 @@ async def test_list_category_info_falls_back_to_export_on_405():
     assert info.id == 6725
     assert info.event_count == 0
     assert "not available" in (info.note or "")
+
+
+# Indico's answer when a token lacks a route's scope, e.g. a Classic API-only
+# token on a display route that needs read:everything.
+INSUFFICIENT_SCOPE_403 = {
+    "error": "insufficient_scope",
+    "error_description": "The request requires higher privileges than provided "
+    "by the access token.",
+}
+
+
+def category_export(visible: int, past_cap: list[bool]):
+    """Indico's category export: `visible` events among the first read, and
+    past the cap one event per entry of `past_cap`, hidden where it is False.
+    Like Indico, the read past the cap applies its limit before dropping the
+    hidden ones."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("offset"):
+            rows = past_cap[: int(request.url.params["limit"])]
+            return export_result(
+                [
+                    raw_event(1000 + i, "E", 6725)
+                    for i, shown in enumerate(rows)
+                    if shown
+                ]
+            )
+        return export_result([raw_event(i, "E", 6725) for i in range(visible)])
+
+    return answer
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_falls_back_to_export_on_insufficient_scope():
+    respx.get(f"{BASE}/category/6725/info").mock(
+        return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
+    )
+    export = respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(3, past_cap=[])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert (info.id, info.event_count, info.event_count_is_lower_bound) == (
+        6725,
+        3,
+        None,
+    )
+    assert "read:everything" in (info.note or "")
+    # Indico reads limit=0 as no events and no limit as all of them, so both
+    # reads are capped, in one order so they do not overlap.
+    cap = str(server._CATEGORY_COUNT_CAP)
+    assert [dict(c.request.url.params) for c in export.calls] == [
+        {"limit": cap, "order": "id"},
+        {"limit": cap, "offset": cap, "order": "id"},
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_fallback_count_past_the_cap_is_a_lower_bound():
+    # Indico applies the limit before dropping hidden events, so the first read
+    # can count fewer than the cap although the category holds more.
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=[True])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert (info.event_count, info.event_count_is_lower_bound) == (89, True)
+    assert "lower bound" in (info.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_hidden_event_past_the_cap_hides_no_lower_bound():
+    # The first event past the cap is restricted; visible ones follow it.
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=[False, True, True])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert info.event_count_is_lower_bound is True
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_without_lower_bound_still_warns_of_undercount():
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    respx.get(f"{BASE}/export/categ/6725.json").mock(
+        side_effect=category_export(89, past_cap=[False])
+    )
+
+    info = await server.list_category_info(6725)
+
+    assert info.event_count_is_lower_bound is None
+    assert "can be low" in (info.note or "")
+
+
+@respx.mock
+async def test_list_category_info_login_page_with_a_token_falls_back(monkeypatch):
+    # A token Indico does not accept on the display route gets its login page
+    # (HTTP 200, HTML); the client reports that as insufficient_scope, and the
+    # export, which the token can use, answers instead.
+    client = IndicoClient(InstanceConfig(name="default", base_url=BASE, token="indp_x"))
+    monkeypatch.setattr(server, "_client", lambda _instance: client)
+    respx.get(f"{BASE}/category/6733/info").mock(
+        return_value=httpx.Response(
+            200, text="<html>login</html>", headers={"content-type": "text/html"}
+        )
+    )
+    respx.get(f"{BASE}/export/categ/6733.json").mock(
+        side_effect=category_export(2, past_cap=[])
+    )
+    try:
+        info = await server.list_category_info(6733)
+    finally:
+        await client.aclose()
+
+    assert (info.id, info.event_count) == (6733, 2)
+    assert "read:everything" in (info.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_access_denied_page_is_an_error():
+    # Indico's JSON error body for a plain refusal: no OAuth error, so no fallback.
+    respx.get(f"{BASE}/category/6733/info").mock(
+        return_value=httpx.Response(
+            403,
+            json={
+                "error": {
+                    "title": "Access Denied",
+                    "message": "You are not authorized to access this category.",
+                    "error_uuid": None,
+                }
+            },
+        )
+    )
+    with pytest.raises(
+        ToolError, match="Category 6733 is protected or the token lacks access"
+    ):
+        await server.list_category_info(6733)
+    assert len(respx.calls) == 1
 
 
 @respx.mock

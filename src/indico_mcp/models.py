@@ -471,6 +471,10 @@ class CategoryInfo(_Result):
     event_count: int | None = _optional(
         "Events in the category, when only the export API answered."
     )
+    event_count_is_lower_bound: bool | None = _optional(
+        "True when visible events were found past the ones read to count them. "
+        "Unset only means none were found in the next read."
+    )
     note: str | None = _optional("What is missing and where to look instead.")
 
 

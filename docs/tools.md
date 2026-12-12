@@ -270,7 +270,9 @@ Items: `id`, `title`, `sampled_event_count`. No paging.
 
 Returns a category's title, parent ID and direct subcategories, from Indico's
 `/category/<id>/info` web endpoint, falling back to the export API where that
-endpoint answers 405.
+endpoint answers 405, or 403 `insufficient_scope` (a token without the
+`read:everything` scope, such as a Classic API token). Any other 403 is reported
+as a refusal.
 
 **Access:** read-only
 
@@ -282,7 +284,14 @@ endpoint answers 405.
 | `instance`    | string  | default |               |
 
 Output: `id`, `title`, `parent_id` (absent for the root), `subcategories` (each
-`id` and `title`), `event_count`, and a `note` when part of this is unavailable.
+`id` and `title`), and a `note` when part of this is unavailable. The export
+fallback gives only `event_count`, the events the token can see, including those
+in subcategories, among the first 100 events by ID. A second read of 100 events
+past those checks for more: when it finds visible ones,
+`event_count_is_lower_bound` is `true`. Indico applies these read limits before
+it leaves out the events the token cannot see, so in a category with restricted
+events the count can be low even when the flag is unset; the flag being unset
+only means the second read found no visible events.
 
 ```json
 // list_category_info(category_id=18452)
@@ -398,7 +407,8 @@ fields.
 Full-text search for events. Uses Indico's search API (`/search/api/search`)
 when it is available to the token, and otherwise falls back to the export API's
 title search, which is also what happens when the token lacks the
-`read:everything` scope the search API needs.
+`read:everything` scope the search API needs. The fallback returns the same
+records as `find_events_by_title`, most recent first.
 
 **Access:** read-only
 

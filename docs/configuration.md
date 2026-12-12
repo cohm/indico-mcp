@@ -112,7 +112,8 @@ A few tools call Indico web endpoints instead of the export API, and for
 protected content those need `read:everything`:
 
 - `search_categories` (`/category/search`) and `list_category_info`
-  (`/category/<id>/info`).
+  (`/category/<id>/info`), which falls back to the export, with only an event
+  count, when the info endpoint refuses the token's scope.
 - `search_events_by_keyword` (`/search/api/search`), which falls back to the
   export title search when the search API refuses the token.
 - `get_attachment_content` and `download_attachment`, which fetch attachment
