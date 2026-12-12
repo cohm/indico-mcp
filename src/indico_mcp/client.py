@@ -141,6 +141,17 @@ def _success_body(resp: httpx.Response, context: str) -> dict[str, Any]:
     return body
 
 
+def _declared_length(resp: httpx.Response) -> int:
+    """Return the response's Content-Length, or 0 if it is absent or malformed.
+
+    0 means unknown: the size limit is then enforced while reading.
+    """
+    try:
+        return max(int(resp.headers.get("content-length") or 0), 0)
+    except ValueError:
+        return 0
+
+
 def _oauth_error(resp: httpx.Response) -> tuple[str, str] | None:
     """Return (error, description) if Indico refused the request's token.
 
@@ -626,7 +637,7 @@ class IndicoClient:
                 size=size_bytes,
             )
 
-        declared = int(resp.headers.get("content-length") or 0)
+        declared = _declared_length(resp)
         if declared > max_size:
             raise too_large(str(declared), declared)
         buf = bytearray()

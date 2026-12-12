@@ -137,5 +137,5 @@ the first location's error, so a failed run never leaves a catalogue that hides
 
 The token check at `<base_url>/api/user/` cannot reach Indico, or Indico answers
 with a redirect or something other than JSON. Check `INDICO_BASE_URL` (scheme,
-host, no extra path) and the pod's egress to Indico. The 503 body and the server
-log name the cause.
+host, no extra path) and the pod's egress to Indico. The server log names the
+cause; the 503 body is generic.
