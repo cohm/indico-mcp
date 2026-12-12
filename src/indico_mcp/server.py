@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import uvicorn
-from dotenv import find_dotenv, load_dotenv
+from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.transforms import ToolTransform
@@ -125,9 +125,12 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp
 
-# Search from the working directory, not from this module's install location,
-# so a .env next to where the server is started is found (docs/configuration.md).
-load_dotenv(find_dotenv(usecwd=True))
+# Only the working directory's .env is read: python-dotenv's default search
+# starts at this module's install location, and an upward search could pick up
+# an ancestor's file (e.g. ~/.env) whose INDICO_BASE_URL would decide where
+# callers' tokens are sent. Variables already in the environment win
+# (override=False), so a deployment's settings cannot be replaced by a file.
+load_dotenv(Path.cwd() / ".env", override=False)
 
 # ---------------------------------------------------------------------------
 # Application lifecycle

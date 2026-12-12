@@ -5,8 +5,10 @@ icon: lucide/settings
 # Configuration
 
 indico-mcp is configured through `INDICO_*` environment variables and a few
-command-line flags. A `.env` file is loaded at startup (copy `.env.example` to
-start one); variables already set in the environment win over it.
+command-line flags. At startup the server also reads `.env` from the directory
+it is started in (copy `.env.example` to start one). Only that directory is
+read: a `.env` in a parent directory, or next to the installed package, is
+ignored. Variables already set in the environment win over the file.
 
 ## Environment variables
 

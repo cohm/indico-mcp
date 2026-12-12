@@ -69,3 +69,29 @@ def test_http_mode_refuses_a_token_from_dotenv(dotenv_dir, script_dir):
     )
     assert result.returncode == 2
     assert "unset INDICO_TOKEN" in result.stderr
+
+
+def test_dotenv_in_a_parent_directory_is_not_loaded(tmp_path, script_dir):
+    # An ancestor's .env (e.g. ~/.env) must not decide INDICO_BASE_URL, which
+    # is where callers' tokens are sent for the token check in HTTP mode.
+    (tmp_path / ".env").write_text("INDICO_BASE_URL=https://parent.example.org\n")
+    child = tmp_path / "child"
+    child.mkdir()
+    result = _run_in(
+        child,
+        "import os, indico_mcp.server; print(os.environ.get('INDICO_BASE_URL'))",
+        script_dir,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None"
+
+
+def test_environment_variable_wins_over_dotenv(dotenv_dir, script_dir, monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.from-env.org")
+    result = _run_in(
+        dotenv_dir,
+        "import os, indico_mcp.server; print(os.environ.get('INDICO_BASE_URL'))",
+        script_dir,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "https://indico.from-env.org"
