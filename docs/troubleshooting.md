@@ -79,16 +79,42 @@ Indico's export API, which nearly every tool uses. Create a token with **Classic
 API (read only)** ticked. `whoami` shows `export_api: insufficient_scope` in
 this case.
 
-### "REST API is disabled" or `not_found` from an `/api/` endpoint
+### Errors from the web endpoints
 
-Some tools call Indico web or REST endpoints (`/category/<id>/info`,
-`/search/api/search`, `/category/search`) that an older Indico or a locked-down
-instance may not offer. A 404 or 405 from `/api/` comes back as `[not_found]`
-with "The endpoint is absent on this Indico version, or its REST API is
-disabled." The export API keeps working: `browse_category` finds subcategories
-from event metadata, `search_events_by_keyword` falls back to the export title
-search, and `list_category_info` falls back to the export when the info endpoint
-answers 405.
+Three tools call Indico web endpoints, which an older or locked-down Indico may
+not offer. Each tool handles a missing or refusing endpoint in its own way:
+
+- `list_category_info` calls `/category/<id>/info`. A 404 means the category
+  does not exist:
+  `[not_found] Category 42 not found; use search_categories to find the ID.` A
+  403 gives
+  `Category 42 is protected or the token lacks access (category info needs a token with the read:everything scope).`,
+  as `[forbidden]`, as `[auth_required]` with no token, or as
+  `[insufficient_scope]` when Indico's 403 says the token lacks a scope. That
+  last one is what a Classic API token without `read:everything` gets on this
+  route. Without a token, Indico often answers a protected category with its
+  login page, which the tool reports as
+  `[auth_required] Indico returned an HTML page instead of JSON for endpoint 'category/42/info', probably a login page. ...`.
+  On a 405 the tool falls back to the export API and returns only `event_count`,
+  with the note "Full category metadata not available on this instance. Use
+  search_category_events to list events."
+- `search_events_by_keyword` calls `/search/api/search`. On a 403, 404 or 405 it
+  switches to the export title search without reporting anything. An error you
+  see then comes from the export call and names it, for example
+  `[not_found] Indico has no export resource 'event/search/ICHEP%202024' (HTTP 404). ...`.
+- `search_categories` calls `/category/search` and has no fallback. A 404 or 405
+  reads `[not_found] Indico has no endpoint 'category/search' (HTTP 404). ...`
+  and a 403 reads
+  `[forbidden] Indico denied access to endpoint 'category/search' (HTTP 403): the token's owner may lack permission. ...`.
+  When the 403 says the token lacks a scope (a Classic API token without
+  `read:everything`), it reads
+  `[insufficient_scope] Indico rejected the token: insufficient_scope: <Indico's description>. ...`,
+  followed by how to get a working token. `browse_category` and
+  `list_category_info` also walk the category tree.
+
+The text "The endpoint is absent on this Indico version, or its REST API is
+disabled." is added only to a 404 or 405 from an endpoint under `/api/`. Of the
+tools, only `book_room` (`/api/roomBooking/bookRoom.json`) can return it.
 
 ### Protected categories and events
 
