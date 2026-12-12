@@ -51,7 +51,7 @@ QUIET_LOGGERS = {
 }
 
 log = logging.getLogger("indico_mcp")
-# The broker's X-Request-ID for the request being served. A ContextVar so tool
+# The caller's X-Request-ID for the request being served. A ContextVar so tool
 # code and library log calls carry it without passing it around.
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
@@ -101,7 +101,7 @@ def configure_logging(stream: TextIO | None = None) -> None:
 class RequestLogMiddleware:
     """Bind ``X-Request-ID`` for the request and write its access line.
 
-    The broker's id is authoritative; one is generated only when the header is
+    The caller's id is authoritative; one is generated only when the header is
     absent, so every line still carries an id. A health probe that succeeds
     writes no access line; a failing one does.
     """
