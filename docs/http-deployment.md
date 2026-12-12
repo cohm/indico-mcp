@@ -125,12 +125,35 @@ or the model's context:
   example 500 events per `get_category_contributions` call). Attachments come
   back inline only up to 2 MB.
 - **Concurrency.** Each caller (Indico user ID) may have 4 tool calls running at
-  once, and each server process 16 across all callers. A call that waits more
-  than 5 s for a slot is refused with `[rate_limited]` and a message saying to
-  retry. Over stdio only the process-wide 16 applies.
-- **Retries.** A read that fails to connect, loses its connection, or meets a
-  502, 503 or 504 is tried once more after 0.5 s. `book_room` is never repeated.
-- **Timeouts.** Indico requests time out after 30 s, token checks after 10 s.
+  once, and each server process 16 across all callers. A call waits for both
+  slots under one deadline of 5 s in total; if it has not got both by then, it
+  is refused with `[rate_limited]` and a message saying to retry with fewer
+  calls in parallel. Excess calls are refused rather than queued without bound.
+  A slow tool (for example `get_category_contributions`, which makes up to 11
+  Indico requests) holds its slot for as long as it runs, so an agent that fires
+  more than 4 such calls at once should expect refusals. Over stdio only the
+  process-wide 16 applies.
+- **Retries.** A read that fails to connect, loses its connection (a reset
+  socket, `ReadError` or `WriteError`, or a connection closed mid-answer), or
+  meets a 502, 503 or 504 is tried once more after 0.5 s, if enough of the
+  request budget (below) is left for a connect and that pause. A read timeout is
+  not retried. Only reads of Indico's JSON endpoints are retried; an attachment
+  download is not, and `book_room` is never repeated.
+- **Timeouts.** Each step of an Indico request has its own timeout: 5 s for each
+  connect step (TCP, then TLS) and 45 s for each wait for data. Token checks
+  time out after 10 s. On top of that, one request gets at most
+  `INDICO_REQUEST_TIMEOUT` seconds in total (default 60): for a read, both
+  attempts and the whole body; for an attachment download
+  (`get_attachment_content`, `download_attachment`), the whole body. So an
+  answer that trickles in is cut off too. A cold (uncached) export of a large
+  category on indico.cern.ch takes 16–19 s to its first byte and up to about 30
+  s in all, which is what these defaults allow for.
+- **Gateway timeout.** A tool call first waits up to 5 s for its concurrency
+  slots, then makes its Indico request. Set the gateway's per-tool timeout above
+  `INDICO_REQUEST_TIMEOUT` plus 5 s, or the gateway cuts calls off before this
+  server reports why. For example, with the 60 s default, give the service entry
+  in the AF MCP gateway `timeout_seconds: 90`. A tool that makes several Indico
+  requests (such as `get_category_contributions`) can take longer still.
 
 ## Logs
 

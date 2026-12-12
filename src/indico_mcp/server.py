@@ -231,6 +231,7 @@ async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
                 _config.get(name),
                 token_provider,
                 credential_hint=_credential_hint(_config.get(name)),
+                request_timeout=_config.request_timeout,
             )
             for name in _config.instance_names
         }

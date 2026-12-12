@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import InstanceConfig
+from .config import DEFAULT_REQUEST_TIMEOUT, InstanceConfig
 from .errors import ErrorCategory
 
 # A query-string value. None means "omit": the request methods drop it.
@@ -40,14 +40,25 @@ _OAUTH_ERROR_RE = re.compile(r"OAuth error: ([a-z_]+)(?::\s*([^<]*))?")
 # tried once more after this pause (AF guide E3). Writes are never repeated.
 _RETRY_DELAY_SECONDS = 0.5
 # Failures to connect, or a connection lost mid-exchange: a repeat may succeed.
+# ReadError and WriteError are a reset socket, typically a keep-alive
+# connection Indico's side has already closed.
 # A read timeout is not among them: the call has already waited its full timeout.
 _RETRYABLE_ERRORS = (
     httpx.ConnectError,
     httpx.ConnectTimeout,
     httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
 )
 # Gateway answers in front of Indico while it restarts or is overloaded.
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
+
+# Each step of a request has its own timeout: 5 s for each connect step (TCP,
+# then TLS), 45 s for each wait for data (a cold export of a large category on
+# indico.cern.ch takes 16-19 s to its first byte). They bound single steps, not
+# the whole request: a slow trickle of data never trips the read timeout. The
+# client's request_timeout (INDICO_REQUEST_TIMEOUT) bounds the whole request.
+_TIMEOUT = httpx.Timeout(45.0, connect=5.0)
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
@@ -196,6 +207,7 @@ class IndicoClient:
         token_provider: Callable[[], str | None] | None = None,
         *,
         credential_hint: str | None = None,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
     ) -> None:
         """Create a client for ``instance``.
 
@@ -203,7 +215,11 @@ class IndicoClient:
         omitted, the instance's configured token is used. The HTTP transport
         passes a provider that returns the calling user's own token, so one
         client serves many users without ever holding a shared credential.
+
+        request_timeout: seconds one request may take in all, retry and whole
+        body included.
         """
+        self.request_timeout = request_timeout
         self._base_url = instance.base_url
         self._credential_hint = credential_hint or default_credential_hint(
             instance.base_url
@@ -218,7 +234,7 @@ class IndicoClient:
             headers={"Accept": "application/json"},
             cookies=refuse_all_cookies(),
             follow_redirects=True,
-            timeout=30.0,
+            timeout=_TIMEOUT,
         )
 
     def _auth_headers(self) -> dict[str, str]:
@@ -339,26 +355,49 @@ class IndicoClient:
             raise IndicoError(msg, status, category="insufficient_scope")
 
     async def _read(self, url: str, params: dict[str, _ParamValue]) -> httpx.Response:
-        """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3)."""
+        """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3).
+
+        The whole read, retry and body included, is bounded by
+        request_timeout.
+        """
+        try:
+            async with asyncio.timeout(self.request_timeout):
+                return await self._read_with_retry(url, params)
+        except TimeoutError:
+            msg = (
+                f"Indico at {self._base_url} did not answer within "
+                f"{self.request_timeout:g} s. {_TRANSIENT}"
+            )
+            raise IndicoError(msg, category="upstream_unavailable") from None
+
+    async def _read_with_retry(
+        self, url: str, params: dict[str, _ParamValue]
+    ) -> httpx.Response:
         clean_params = {k: v for k, v in params.items() if v is not None}
-        resp: httpx.Response | None = None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         for attempt in range(2):
-            if attempt:
-                await asyncio.sleep(_RETRY_DELAY_SECONDS)
             try:
                 resp = await self._http.get(
                     url, params=clean_params, headers=self._auth_headers()
                 )
-            except _RETRYABLE_ERRORS as exc:
-                if attempt:
-                    raise _network_error(exc, f"reaching {self._base_url}") from exc
-                continue
             except httpx.RequestError as exc:
-                raise _network_error(exc, f"reaching {self._base_url}") from exc
-            if resp.status_code not in _RETRYABLE_STATUSES:
+                if attempt or not isinstance(exc, _RETRYABLE_ERRORS):
+                    raise _network_error(exc, f"reaching {self._base_url}") from exc
+                failure: httpx.RequestError | httpx.Response = exc
+            else:
+                if attempt or resp.status_code not in _RETRYABLE_STATUSES:
+                    return resp
+                failure = resp
+            # A second attempt needs at least a connect and the pause; with
+            # less budget left, report the first failure rather than be cut off.
+            left = self.request_timeout - (loop.time() - started)
+            if left < (_TIMEOUT.connect or 0) + _RETRY_DELAY_SECONDS:
                 break
-        assert resp is not None  # the second attempt returns or raises
-        return resp
+            await asyncio.sleep(_RETRY_DELAY_SECONDS)
+        if isinstance(failure, httpx.Response):
+            return failure
+        raise _network_error(failure, f"reaching {self._base_url}") from failure
 
     async def export(self, resource: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /export/{resource}.json.
@@ -466,10 +505,13 @@ class IndicoClient:
 
         # Stream the body so the size limit caps what is read into memory, not
         # only what is returned: a refused file is never held whole.
+        # request_timeout bounds the request and the whole body, as for _read;
+        # a download is never retried.
         try:
-            async with self._http.stream(
-                "GET", url, headers=self._auth_headers()
-            ) as resp:
+            async with (
+                asyncio.timeout(self.request_timeout),
+                self._http.stream("GET", url, headers=self._auth_headers()) as resp,
+            ):
                 # Belt-and-suspenders: verify no cross-host redirect occurred.
                 # httpx already strips the Authorization header on cross-host redirects
                 # (RFC behaviour), but we refuse the result anyway to avoid surprises.
@@ -531,6 +573,14 @@ class IndicoClient:
                 content = bytes(buf)
         except httpx.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
+        except TimeoutError:
+            msg = (
+                f"The file at {url} was too slow to fetch: Indico did not send it "
+                f"within {self.request_timeout:g} s. This is likely transient: try "
+                "again in a few seconds, or open the URL in a browser signed in to "
+                "Indico to get it instead."
+            )
+            raise IndicoError(msg, category="upstream_unavailable") from None
 
         return DownloadResult(
             content=content,

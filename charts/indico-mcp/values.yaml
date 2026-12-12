@@ -66,7 +66,11 @@ extraArgs: []
 # -- Extra environment variables for the main container (free-form list of
 # corev1.EnvVar). Use for settings the chart does not template. INDICO_TOKEN
 # and INDICO_<NAME>_TOKEN are refused: HTTP mode serves each caller with their
-# own token, and the server will not start with a shared one.
+# own token, and the server will not start with a shared one. For example,
+# INDICO_REQUEST_TIMEOUT (seconds per Indico request, default 60):
+#   extraEnv:
+#     - name: INDICO_REQUEST_TIMEOUT
+#       value: "60"
 extraEnv: []
 
 # -- Extra volumes / volume mounts rendered verbatim into the pod spec and the

@@ -209,6 +209,13 @@ async def test_read_only_hides_book_room_and_local_file_tools(monkeypatch):
     assert {"book_room", "download_attachment", "discover_rooms"} <= names
 
 
+async def test_clients_get_the_configured_request_timeout(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_REQUEST_TIMEOUT", "75")
+    async with Client(server.app):
+        assert server._clients["default"].request_timeout == 75.0
+
+
 @respx.mock
 async def test_read_only_refuses_hidden_tools_by_name(monkeypatch, tmp_path):
     # Hiding is fastmcp's visibility rules, which also refuse a call by name;

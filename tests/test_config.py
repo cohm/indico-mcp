@@ -72,3 +72,25 @@ def test_unknown_instance_lists_available(monkeypatch):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     with pytest.raises(ValueError, match="Available: default"):
         Config().get("cern")
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_request_timeout_defaults_to_60_seconds(monkeypatch, value):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    if value is not None:
+        monkeypatch.setenv("INDICO_REQUEST_TIMEOUT", value)
+    assert Config().request_timeout == 60.0
+
+
+def test_request_timeout_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_REQUEST_TIMEOUT", "90.5")
+    assert Config().request_timeout == 90.5
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "abc", "nan", "inf"])
+def test_a_bad_request_timeout_is_refused(monkeypatch, value):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setenv("INDICO_REQUEST_TIMEOUT", value)
+    with pytest.raises(ValueError, match=r"INDICO_REQUEST_TIMEOUT.*positive"):
+        Config()
