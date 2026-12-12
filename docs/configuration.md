@@ -56,9 +56,10 @@ refuse an `instance` that is not configured and list the valid names.
 
 ### Other variables
 
-| Variable                 | Default         | Description                                                  |
-| ------------------------ | --------------- | ------------------------------------------------------------ |
-| `INDICO_ROOMS_CACHE_DIR` | `~/.indico_mcp` | Where `discover_rooms` saves `<instance>_rooms.json` (stdio) |
+| Variable                 | Default         | Description                                                                                                                                                                                                                                                                                         |
+| ------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INDICO_ROOMS_CACHE_DIR` | `~/.indico_mcp` | Where `discover_rooms` saves `<instance>_rooms.json` (stdio)                                                                                                                                                                                                                                        |
+| `INDICO_REQUEST_TIMEOUT` | `60`            | Seconds one Indico request may take in all: a read with its retry and whole body, or a download with its whole body. Must be a positive number; the server refuses to start otherwise. A gateway's per-tool timeout should exceed it by at least 5 s ([HTTP deployment](http-deployment.md#limits)) |
 
 The live tests read `INDICO_E2E_URL` and `INDICO_E2E_TOKEN`; see
 [Contributing](contributing.md).

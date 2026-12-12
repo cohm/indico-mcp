@@ -133,20 +133,25 @@ or the model's context:
   process-wide 16 applies.
 - **Retries.** A read that fails to connect, loses its connection (a reset
   socket, `ReadError` or `WriteError`, or a connection closed mid-answer), or
-  meets a 502, 503 or 504 is tried once more after 0.5 s, if enough of the read
-  budget (below) is left for a second attempt. A read timeout is not retried.
-  Only reads of Indico's JSON endpoints are retried; an attachment download is
-  not, and `book_room` is never repeated.
+  meets a 502, 503 or 504 is tried once more after 0.5 s, if enough of the
+  request budget (below) is left for a connect and that pause. A read timeout is
+  not retried. Only reads of Indico's JSON endpoints are retried; an attachment
+  download is not, and `book_room` is never repeated.
 - **Timeouts.** Each step of an Indico request has its own timeout: 5 s for each
-  connect step (TCP, then TLS) and 15 s for each wait for data. Token checks
-  time out after 10 s. On top of that, one read, its retry and its whole body
-  included, gets at most 20 s in total, and so does an attachment download
-  (`get_attachment_content`, `download_attachment`), so an answer that trickles
-  in is cut off too. With the 5 s slot wait before it, a tool call that makes
-  one Indico request finishes within 25 s, under the 30 s the AF MCP broker
-  allows a backend tool call by default (`timeout_seconds` in its service list).
-  A tool that makes several Indico requests can still take longer than that, and
-  a gateway with a shorter tool timeout cuts such calls off.
+  connect step (TCP, then TLS) and 45 s for each wait for data. Token checks
+  time out after 10 s. On top of that, one request gets at most
+  `INDICO_REQUEST_TIMEOUT` seconds in total (default 60): for a read, both
+  attempts and the whole body; for an attachment download
+  (`get_attachment_content`, `download_attachment`), the whole body. So an
+  answer that trickles in is cut off too. A cold (uncached) export of a large
+  category on indico.cern.ch takes 16–19 s to its first byte and up to about 30
+  s in all, which is what these defaults allow for.
+- **Gateway timeout.** A tool call first waits up to 5 s for its concurrency
+  slots, then makes its Indico request. Set the gateway's per-tool timeout above
+  `INDICO_REQUEST_TIMEOUT` plus 5 s, or the gateway cuts calls off before this
+  server reports why. For example, with the 60 s default, give the service entry
+  in the AF MCP gateway `timeout_seconds: 90`. A tool that makes several Indico
+  requests (such as `get_category_contributions`) can take longer still.
 
 ## Logs
 
