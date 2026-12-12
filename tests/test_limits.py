@@ -270,9 +270,17 @@ async def test_both_waits_share_one_deadline():
 
     # Two separate waits would take about 2 * wait (0.5 s here).
     assert elapsed < 2 * wait - 0.05
+    # The refused call gave back alice's own slot: only bob and carol remain.
+    assert limit.active_callers() == 2
     for task in (alice_first, bob, carol):
         task.cancel()
     await asyncio.gather(alice_first, bob, carol, return_exceptions=True)
+
+    async def done(_context: Any) -> ToolResult:
+        return ok
+
+    # With the others gone, alice's next call runs at once.
+    assert await asyncio.wait_for(limit.on_call_tool(_context("alice"), done), 1) is ok
 
 
 async def test_a_refusal_suggests_fewer_parallel_calls():
