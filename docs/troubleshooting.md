@@ -101,12 +101,15 @@ not offer. Each tool handles a missing or refusing endpoint in its own way:
   sends its login page to a request with a token), the note begins "Full
   category metadata needs a token with the read:everything scope; event_count
   counts only the events this token can see." On a 405 it begins "Full category
-  metadata not available on this instance." Either note then says "Only the
-  first 100 events were read and the category has more, so event_count is a
-  lower bound." when the flag is set, or "Indico applies its read limit before
-  it leaves out the events this token cannot see, so with restricted events in
-  the category the count can be low even without event_count_is_lower_bound."
-  when it is not, and ends "Use search_category_events to list events."
+  metadata not available on this instance." When the flag is set, the note goes
+  on "Only the first 100 events were read and the category has more, so
+  event_count is a lower bound." With `event_count: 0` it goes on "Indico's
+  export answers the same for a category that does not exist, one this token
+  cannot read and an empty one, so category 42 may not exist or may be
+  protected. Check the ID with search_categories." If the read past the first
+  100 fails, the count is still returned, and the note says "Could not check for
+  events past the first 100 (...), so event_count may be a lower bound." Every
+  note ends "Use search_category_events to list events."
 - `search_events_by_keyword` calls `/search/api/search`. On a 403, 404 or 405 it
   switches to the export title search without reporting anything, and returns
   the same records as `find_events_by_title`. An error you see then comes from

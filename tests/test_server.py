@@ -684,16 +684,64 @@ async def test_list_category_info_hidden_event_past_the_cap_hides_no_lower_bound
 
 @respx.mock
 @pytest.mark.usefixtures("http_client")
-async def test_list_category_info_without_lower_bound_still_warns_of_undercount():
+@pytest.mark.parametrize("past_cap", [[], [False]], ids=["small", "hidden_past_cap"])
+async def test_list_category_info_without_lower_bound_has_no_undercount_caveat(
+    past_cap,
+):
+    # Without the flag, visible events can be missed only when more than 200
+    # exist and all 100 past the cap are restricted; that is not observable,
+    # so the note does not hedge every small category with it.
     respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
     respx.get(f"{BASE}/export/categ/6725.json").mock(
-        side_effect=category_export(89, past_cap=[False])
+        side_effect=category_export(3, past_cap=past_cap)
     )
 
     info = await server.list_category_info(6725)
 
-    assert info.event_count_is_lower_bound is None
-    assert "can be low" in (info.note or "")
+    assert (info.event_count, info.event_count_is_lower_bound) == (3, None)
+    assert "can be low" not in (info.note or "")
+    assert "may not exist" not in (info.note or "")
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_empty_fallback_says_the_category_may_not_exist():
+    # Live on indico.cern.ch, the export answers a missing category and a
+    # protected one alike: 200, count 0, no results, no eventCategories.
+    respx.get(f"{BASE}/category/99999999/info").mock(
+        return_value=httpx.Response(403, json=INSUFFICIENT_SCOPE_403)
+    )
+    respx.get(f"{BASE}/export/categ/99999999.json").mock(
+        side_effect=category_export(0, past_cap=[])
+    )
+
+    info = await server.list_category_info(99999999)
+
+    assert info.event_count == 0
+    note = info.note or ""
+    assert "may not exist" in note
+    assert "protected" in note
+    assert "search_categories" in note
+
+
+@respx.mock
+@pytest.mark.usefixtures("http_client")
+async def test_list_category_info_failed_check_past_the_cap_keeps_the_count():
+    respx.get(f"{BASE}/category/6725/info").mock(return_value=httpx.Response(405))
+    first = category_export(40, past_cap=[])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("offset"):
+            return httpx.Response(500, json={"message": "Internal error"})
+        response: httpx.Response = first(request)
+        return response
+
+    respx.get(f"{BASE}/export/categ/6725.json").mock(side_effect=answer)
+
+    info = await server.list_category_info(6725)
+
+    assert (info.event_count, info.event_count_is_lower_bound) == (40, None)
+    assert "Could not check" in (info.note or "")
 
 
 @respx.mock

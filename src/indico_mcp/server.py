@@ -1697,9 +1697,9 @@ async def list_category_info(
     before using search_category_events. Where the info endpoint is missing or
     the token lacks the read:everything scope, only an event count from the
     export API is returned; it counts at most 100 events, and
-    event_count_is_lower_bound says when the category has more. Indico applies
-    that limit before it leaves out events the token cannot see, so the count
-    can be low when the category holds restricted events.
+    event_count_is_lower_bound says when the category has more. An empty
+    count can also mean the category does not exist or the token cannot read
+    it; the note says so.
     """
     client = _client(instance)
     scope_refused = False
@@ -1746,9 +1746,27 @@ async def list_category_info(
     # ends there; a second read of the same size past the cap tells whether it
     # holds more visible events (one hidden event there would hide them from a
     # single-event read). order=id keeps the two reads from overlapping.
+    # Without the flag, visible events are missed only if more than
+    # 2 x _CATEGORY_COUNT_CAP events exist and all those in the second read are
+    # hidden, which no answer shows, so the note does not hedge for it.
+    resource = f"categ/{category_id}"
     try:
-        resource = f"categ/{category_id}"
         data = await client.export(resource, limit=_CATEGORY_COUNT_CAP, order="id")
+    except IndicoError as e:
+        raise _tool_error(e) from e
+    count = data.get("count", 0)
+
+    notes = []
+    if scope_refused:
+        notes.append(
+            "Full category metadata needs a token with the read:everything scope; "
+            "event_count counts only the events this token can see."
+        )
+    else:
+        notes.append("Full category metadata not available on this instance.")
+
+    capped = False
+    try:
         past_cap = await client.export(
             resource,
             limit=_CATEGORY_COUNT_CAP,
@@ -1756,29 +1774,33 @@ async def list_category_info(
             order="id",
         )
     except IndicoError as e:
-        raise _tool_error(e) from e
-
-    capped = past_cap.get("count", 0) > 0
-    if scope_refused:
-        why = (
-            "Full category metadata needs a token with the read:everything scope; "
-            "event_count counts only the events this token can see."
+        # The count is known; only whether more events follow is not.
+        notes.append(
+            f"Could not check for events past the first {_CATEGORY_COUNT_CAP} "
+            f"({e}), so event_count may be a lower bound."
         )
     else:
-        why = "Full category metadata not available on this instance."
-    counted = (
-        f" Only the first {_CATEGORY_COUNT_CAP} events were read and the category "
-        "has more, so event_count is a lower bound."
-        if capped
-        else " Indico applies its read limit before it leaves out the events this "
-        "token cannot see, so with restricted events in the category the count "
-        "can be low even without event_count_is_lower_bound."
-    )
+        capped = past_cap.get("count", 0) > 0
+        if capped:
+            notes.append(
+                f"Only the first {_CATEGORY_COUNT_CAP} events were read and the "
+                "category has more, so event_count is a lower bound."
+            )
+        elif count == 0:
+            # The export answers a missing category, a protected one and an
+            # empty one alike: 200 with no results.
+            notes.append(
+                f"Indico's export answers the same for a category that does not "
+                f"exist, one this token cannot read and an empty one, so category "
+                f"{category_id} may not exist or may be protected. Check the ID "
+                "with search_categories."
+            )
+    notes.append("Use search_category_events to list events.")
     return CategoryInfo(
         id=category_id,
-        event_count=data.get("count", 0),
+        event_count=count,
         event_count_is_lower_bound=True if capped else None,
-        note=f"{why}{counted} Use search_category_events to list events.",
+        note=" ".join(notes),
     )
 
 

@@ -289,9 +289,13 @@ fallback gives only `event_count`, the events the token can see, including those
 in subcategories, among the first 100 events by ID. A second read of 100 events
 past those checks for more: when it finds visible ones,
 `event_count_is_lower_bound` is `true`. Indico applies these read limits before
-it leaves out the events the token cannot see, so in a category with restricted
-events the count can be low even when the flag is unset; the flag being unset
-only means the second read found no visible events.
+it leaves out the events the token cannot see, so with the flag unset the count
+misses visible events only in a category of more than 200 events whose second
+hundred are all restricted. If the second read fails, the count is still
+returned, without the flag, and the note says the check could not be made. The
+export answers a missing category, one the token cannot read and an empty one
+alike, so an `event_count` of 0 comes with a note saying the category may not
+exist or may be protected.
 
 ```json
 // list_category_info(category_id=18452)
