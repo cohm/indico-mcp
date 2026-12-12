@@ -502,11 +502,14 @@ class IndicoClient:
             raise IndicoError(msg, category="invalid_argument")
 
         # Stream the body so the size limit caps what is read into memory, not
-        # only what is returned: a refused file is never held whole.
+        # only what is returned: a refused file is never held whole. The read
+        # budget bounds the request and the whole body, as for _read; a
+        # download is never retried.
         try:
-            async with self._http.stream(
-                "GET", url, headers=self._auth_headers()
-            ) as resp:
+            async with (
+                asyncio.timeout(_READ_BUDGET_SECONDS),
+                self._http.stream("GET", url, headers=self._auth_headers()) as resp,
+            ):
                 # Belt-and-suspenders: verify no cross-host redirect occurred.
                 # httpx already strips the Authorization header on cross-host redirects
                 # (RFC behaviour), but we refuse the result anyway to avoid surprises.
@@ -568,6 +571,14 @@ class IndicoClient:
                 content = bytes(buf)
         except httpx.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
+        except TimeoutError:
+            msg = (
+                f"The file at {url} was too slow to fetch: Indico did not send it "
+                f"within {_READ_BUDGET_SECONDS:g} s. This is likely transient: try "
+                "again in a few seconds, or open the URL in a browser signed in to "
+                "Indico to get it instead."
+            )
+            raise IndicoError(msg, category="upstream_unavailable") from None
 
         return DownloadResult(
             content=content,

@@ -884,6 +884,24 @@ async def test_a_trickling_answer_is_cut_off_at_the_read_budget(client, monkeypa
     assert loop.time() - started < 1.5
 
 
+@respx.mock
+async def test_a_trickling_download_is_cut_off_at_the_read_budget(client, monkeypatch):
+    # A download streams its body, so it needs the same overall bound as a
+    # read; it is never retried.
+    _short_read_budget(monkeypatch, 0.5)
+    route = respx.get(f"{BASE}/f").mock(
+        return_value=httpx.Response(200, stream=TricklingStream())
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(IndicoError, match="browser") as exc:
+        await asyncio.wait_for(client.download(f"{BASE}/f"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert "try again" in str(exc.value)
+    assert loop.time() - started < 1.5
+    assert route.call_count == 1
+
+
 async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
     # Only gateway answers (502/503/504) and lost connections are retried and
     # called transient; a 500 from Indico itself is not (AF guide E3).

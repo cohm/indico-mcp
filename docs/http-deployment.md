@@ -135,16 +135,18 @@ or the model's context:
   socket, `ReadError` or `WriteError`, or a connection closed mid-answer), or
   meets a 502, 503 or 504 is tried once more after 0.5 s, if enough of the read
   budget (below) is left for a second attempt. A read timeout is not retried.
-  Only reads (HTTP GET) are retried; `book_room` is never repeated.
+  Only reads of Indico's JSON endpoints are retried; an attachment download is
+  not, and `book_room` is never repeated.
 - **Timeouts.** Each step of an Indico request has its own timeout: 5 s for each
   connect step (TCP, then TLS) and 15 s for each wait for data. Token checks
   time out after 10 s. On top of that, one read, its retry and its whole body
-  included, gets at most 20 s in total, so an answer that trickles in is cut off
-  too. With the 5 s slot wait before it, a tool call that makes one Indico read
-  finishes within 25 s, under the 30 s the AF MCP broker allows a backend tool
-  call by default (`timeout_seconds` in its service list). A tool that makes
-  several Indico requests can still take longer than that, and a gateway with a
-  shorter tool timeout cuts such calls off.
+  included, gets at most 20 s in total, and so does an attachment download
+  (`get_attachment_content`, `download_attachment`), so an answer that trickles
+  in is cut off too. With the 5 s slot wait before it, a tool call that makes
+  one Indico request finishes within 25 s, under the 30 s the AF MCP broker
+  allows a backend tool call by default (`timeout_seconds` in its service list).
+  A tool that makes several Indico requests can still take longer than that, and
+  a gateway with a shorter tool timeout cuts such calls off.
 
 ## Logs
 
