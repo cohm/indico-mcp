@@ -44,6 +44,25 @@
         "doc",
         "test"
       ]
+    },
+    {
+      "login": "kratsg",
+      "name": "Giordon Stark",
+      "avatar_url": "https://avatars.githubusercontent.com/u/761483?v=4",
+      "profile": "https://giordonstark.com/",
+      "contributions": [
+        "code",
+        "doc",
+        "test",
+        "infra",
+        "maintenance",
+        "review",
+        "security",
+        "platform",
+        "bug",
+        "ideas",
+        "projectManagement"
+      ]
     }
   ],
   "commitType": "docs"
