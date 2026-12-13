@@ -103,6 +103,8 @@ outputs changed shape in #20, #21 and #22.
 - The pixi environments need glibc 2.34 or later on Linux, because fastmcp 4.2
   depends on `caio` 0.12, which requires it (#39). The Helm chart's pixi image
   has glibc 2.35.
+- The server's HTTP client is httpx2, which the MCP SDK already uses. httpx is
+  no longer a dependency.
 
 ### New
 
@@ -122,6 +124,19 @@ outputs changed shape in #20, #21 and #22.
   never retried.
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
 
+### Attachment downloads
+
+- Protected event attachments download with a Classic API token. With a token,
+  `download_attachment` and `get_attachment_content` fetch an event attachment
+  from Indico's Classic API file export first, and from its display URL only
+  when the export answers HTTP 400 (a token with only the "Everything" scopes).
+- Anonymous callers, and category attachments, use the attachment's display URL.
+- An HTML answer without `Content-Disposition`, or a redirect through Indico's
+  login page, is reported as `[auth_required]` with the URL to open in a
+  browser.
+- Download URLs must match the configured instance's scheme as well as its host
+  and port.
+
 ### Other changes to tool results
 
 - `list_category_info` falls back to the export API when Indico's 403 says the
@@ -131,6 +146,15 @@ outputs changed shape in #20, #21 and #22.
   exist past them (#41).
 - `search_events_by_keyword`'s fallback to the export title search returns full
   event records, the same as `find_events_by_title`, most recent first (#41).
+- `get_category_contributions` orders events that start at the same time by
+  event ID, so its pages keep one order across calls. When 50 or more events
+  share one start time, the page that reads them has `truncated: true`, no
+  `total`, and a `note` naming that start time, as some of those events may be
+  missing or repeated (#45).
+- `find_events_by_title`, `search_category_events` and
+  `search_events_by_keyword` page through Indico's own order. A page with more
+  to come adds a sentence to its `note` saying that events tied in that order
+  can be repeated or skipped where pages meet (#45).
 
 ### Helm chart version
 

@@ -1,11 +1,12 @@
 """Typed tool results: structuredContent, its text block, units and the envelope."""
 
 import json
+from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -22,8 +23,8 @@ def mcp_env(monkeypatch, tmp_path):
     return tmp_path
 
 
-def export(results: list[dict[str, Any]], **extra: Any) -> httpx.Response:
-    return httpx.Response(
+def export(results: list[dict[str, Any]], **extra: Any) -> httpx2.Response:
+    return httpx2.Response(
         200, json={"count": len(results), "results": results, **extra}
     )
 
@@ -159,7 +160,7 @@ async def test_attachments_filter_matches_the_exported_string_contribution_id():
 @pytest.mark.usefixtures("mcp_env")
 async def test_search_categories_reports_the_total_and_truncation():
     respx.get(f"{BASE}/category/search").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200,
             json={
                 "categories": [
@@ -295,7 +296,7 @@ async def test_room_tools_refuse_a_datetime_with_an_offset():
 async def test_find_available_rooms_lists_free_rooms():
     busy = {**RESERVATION, "room": {"id": 59, "fullName": "B - Busy"}}
 
-    def reservations(request: httpx.Request) -> httpx.Response:
+    def reservations(request: httpx2.Request) -> httpx2.Response:
         if request.url.params.get("cancelled") == "no":
             return export([busy])  # the requested window
         return export([RESERVATION, busy])  # the room history
@@ -388,7 +389,7 @@ async def test_book_room_refuses_a_multi_day_booking():
 @pytest.mark.usefixtures("mcp_env")
 async def test_book_room_returns_the_reservation_id(reply, reservation_id, kept):
     route = respx.post(f"{BASE}/api/roomBooking/bookRoom.json").mock(
-        return_value=httpx.Response(200, json=reply)
+        return_value=httpx2.Response(200, json=reply)
     )
     async with Client(server.app) as c:
         result = await c.call_tool(
@@ -423,11 +424,39 @@ async def test_discover_rooms_returns_a_typed_summary(mcp_env):
     }
 
 
+@pytest.fixture
+def windows_rename(monkeypatch):
+    """Make Path.rename refuse an existing target, as it does on Windows."""
+    rename = Path.rename
+
+    def refuse_existing(self, target):
+        if Path(target).exists():
+            raise FileExistsError(target)
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse_existing)
+
+
+@respx.mock
+@pytest.mark.usefixtures("windows_rename")
+async def test_discover_rooms_refreshes_an_existing_cache(mcp_env):
+    respx.get(f"{BASE}/export/reservation/CERN.json").mock(
+        return_value=export([RESERVATION])
+    )
+    respx.get(f"{BASE}/export/reservation/Other.json").mock(return_value=export([]))
+    async with Client(server.app) as c:
+        await c.call_tool("discover_rooms", {"locations": ["CERN"]})
+        await c.call_tool("discover_rooms", {"locations": ["Other"]})
+
+    cache = json.loads((mcp_env / "default_rooms.json").read_text())
+    assert set(cache["locations"]) == {"CERN", "Other"}
+
+
 @respx.mock
 async def test_download_attachment_reports_size_in_bytes(mcp_env):
     url = f"{BASE}/event/1/attachments/2/3/slides.pdf"
-    respx.get(url).mock(
-        return_value=httpx.Response(
+    respx.get(f"{BASE}/export/event/1/material/2/3.bin").mock(
+        return_value=httpx2.Response(
             200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}
         )
     )
@@ -492,7 +521,7 @@ async def test_attachments_filter_takes_a_legacy_contribution_id():
 @respx.mock
 async def test_discover_rooms_that_scans_nothing_saves_nothing(mcp_env):
     respx.get(f"{BASE}/export/reservation/CERN.json").mock(
-        return_value=httpx.Response(503)
+        return_value=httpx2.Response(503)
     )
     async with Client(server.app) as c:
         result = await c.call_tool(
