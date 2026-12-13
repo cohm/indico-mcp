@@ -1,6 +1,7 @@
 """Typed tool results: structuredContent, its text block, units and the envelope."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -421,6 +422,34 @@ async def test_discover_rooms_returns_a_typed_summary(mcp_env):
         "locations": [{"location": "CERN", "room_count": 1}],
         "errors": [],
     }
+
+
+@pytest.fixture
+def windows_rename(monkeypatch):
+    """Make Path.rename refuse an existing target, as it does on Windows."""
+    rename = Path.rename
+
+    def refuse_existing(self, target):
+        if Path(target).exists():
+            raise FileExistsError(target)
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse_existing)
+
+
+@respx.mock
+@pytest.mark.usefixtures("windows_rename")
+async def test_discover_rooms_refreshes_an_existing_cache(mcp_env):
+    respx.get(f"{BASE}/export/reservation/CERN.json").mock(
+        return_value=export([RESERVATION])
+    )
+    respx.get(f"{BASE}/export/reservation/Other.json").mock(return_value=export([]))
+    async with Client(server.app) as c:
+        await c.call_tool("discover_rooms", {"locations": ["CERN"]})
+        await c.call_tool("discover_rooms", {"locations": ["Other"]})
+
+    cache = json.loads((mcp_env / "default_rooms.json").read_text())
+    assert set(cache["locations"]) == {"CERN", "Other"}
 
 
 @respx.mock
