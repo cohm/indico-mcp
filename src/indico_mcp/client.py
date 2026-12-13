@@ -259,7 +259,6 @@ class IndicoClient:
         self._credential_hint = credential_hint or default_credential_hint(
             instance.base_url
         )
-        self._base_host = urlparse(instance.base_url).netloc
         self._base_origin = _origin(instance.base_url)
         self._token_provider = token_provider or (lambda: instance.token)
         # The client is shared by every caller in HTTP mode, and so would be
@@ -570,6 +569,16 @@ class IndicoClient:
         )
         return IndicoError(msg, 403, category="auth_required")
 
+    def _no_download_scope_error(self, exc: IndicoError, url: str) -> IndicoError:
+        """Return the error for a token that both the export and display URL refuse."""
+        msg = (
+            f"Indico rejected the token for file {url}: it has neither the "
+            f"'read:legacy_api' scope ({_SCOPE_TOKEN_TYPES['read:legacy_api']}, "
+            "which the other tools need too) nor 'read:everything'. A token with "
+            f"either scope can fetch this file. {self._credential_hint}"
+        )
+        return IndicoError(msg, exc.status_code, category="insufficient_scope")
+
     async def download(
         self, url: str, max_size: int = 100 * 1024 * 1024
     ) -> DownloadResult:
@@ -606,7 +615,6 @@ class IndicoClient:
         # requires an API key refuses an anonymous export even for a public file.
         headers = self._auth_headers()
         export_url = self._attachment_export_url(parsed.path) if headers else None
-        scope = "read:legacy_api" if export_url else None
         # request_timeout bounds the request and the whole body, as for _read,
         # and one budget covers the export and any display fallback together;
         # a download is never retried.
@@ -619,11 +627,22 @@ class IndicoClient:
                         self._check_final_host(resp, url)
                         if resp.status_code != _EXPORT_FALLBACK_STATUS:
                             return await self._finish_download(
-                                resp, url, max_size, scope
+                                resp, url, max_size, "read:legacy_api"
                             )
+                # The display URL checks the token's read:everything scope, never
+                # read:legacy_api.
                 async with self._http.stream("GET", url, headers=headers) as resp:
                     self._check_final_host(resp, url)
-                    return await self._finish_download(resp, url, max_size, scope)
+                    try:
+                        return await self._finish_download(
+                            resp, url, max_size, "read:everything"
+                        )
+                    except IndicoError as exc:
+                        # After the export refused the token's scope, a scope
+                        # refusal here means the token has neither scope.
+                        if export_url and exc.category == "insufficient_scope":
+                            raise self._no_download_scope_error(exc, url) from exc
+                        raise
         except httpx2.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
         except TimeoutError:
