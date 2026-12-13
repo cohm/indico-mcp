@@ -10,7 +10,7 @@ Tools:
   browse_category            — list direct subcategories of a category by ID
   search_category_events     — list events in a category, filtered by date/keyword
   get_category_contributions — contributions across the events in a category, paged
-  get_event_zoom_info        — Zoom links, labelled passcodes and associated rooms for an event
+  get_event_zoom_info        — Zoom links and labelled passcodes for an event
   get_event_details          — event metadata + its first contributions (default 20)
   get_event_contributions    — flat list of contributions for an event
   get_event_sessions         — sessions with nested contributions (full agenda)
@@ -59,6 +59,7 @@ from datetime import time as time_
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from urllib.parse import urlsplit
 
 import uvicorn
 from dotenv import load_dotenv
@@ -68,7 +69,6 @@ from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools import ToolResult
 from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from fastmcp.utilities.types import File
-from icalendar import Calendar
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, NaiveDatetime
 from starlette.responses import PlainTextResponse
@@ -121,7 +121,7 @@ from .observability import (
     ToolCallMiddleware,
     configure_logging,
 )
-from .zoom import calendar_passcodes, public_zoom_meetings, zoom_links
+from .zoom import calendar_passcodes, event_calendar_description, zoom_links
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Sequence
@@ -1370,13 +1370,9 @@ async def get_event_zoom_info(
 ) -> EventZoomInfo:
     """Get available Zoom links and passcodes for one event.
 
-    Looks for links in the event description and the permission-filtered event
-    calendar export, where the Zoom plugin can add join URLs, and the public
-    videoconference page. Public page results include event/session/contribution
-    attribution where recognized. Calendar/description links and passcodes are
-    unscoped and must not be assumed to apply to the entire event. The public
-    page is fetched anonymously, so it cannot supply members-only passcodes.
-    Its HTML or localization may prevent recognition.
+    Reads the event description and its entry in the permission-filtered category
+    calendar for the UTC start date. Links and explicitly labelled passcodes
+    may refer to different rooms. No session or room association is inferred.
     A missing link or passcode does not establish that no meeting exists. Treat
     join URLs and passcodes as sensitive and share only as requested by the user.
     """
@@ -1401,36 +1397,30 @@ async def _event_zoom_info(client: IndicoClient, event_id: int) -> EventZoomInfo
     description = raw.get("description") or ""
     links = zoom_links(description)
     passcodes = calendar_passcodes(description)
-    status: str
+    status: str = "missing_metadata"
+    # The legacy event ICS omits Zoom plugin data. The category ICS includes it.
     try:
-        ics = await client.event_calendar(event_id)
-    except IndicoError as exc:
-        status = exc.category
-    else:
+        category_id = int(raw["categoryId"])
+        day = date_.fromisoformat(raw["startDate"]["date"]).isoformat()
+        host = urlsplit(str(raw["url"])).hostname
+    except (KeyError, TypeError, ValueError):
+        host = None
+    if host:
+        uid = f"indico-event-{event_id}@{host}"
         try:
-            calendar = await asyncio.to_thread(Calendar.from_ical, ics)
+            ics = await client.category_calendar(category_id, day)
+            text = await asyncio.to_thread(event_calendar_description, ics, uid)
+        except IndicoError as exc:
+            status = exc.category
         except ValueError:
             status = "invalid_calendar"
         else:
-            matching = [
-                component
-                for component in calendar.walk("VEVENT")
-                if raw.get("url")
-                and str(component.get("URL", "")).rstrip("/")
-                == str(raw["url"]).rstrip("/")
-            ]
-            status = "event_not_uniquely_found"
-            if len(matching) == 1:
-                text = str(matching[0].get("DESCRIPTION", ""))
+            if text is None:
+                status = "event_not_uniquely_found"
+            else:
                 links = list(dict.fromkeys(links + zoom_links(text)))
                 passcodes = list(dict.fromkeys(passcodes + calendar_passcodes(text)))
                 status = "matched"
-    try:
-        page = await client.public_videoconference_page(event_id)
-        public_meetings = await asyncio.to_thread(public_zoom_meetings, page)
-        page_status = "recognized" if public_meetings else "no_recognized_zoom"
-    except IndicoError as exc:
-        public_meetings, page_status = [], exc.category
     result = EventZoomInfo.model_validate(
         {
             "id": event_id,
@@ -1439,8 +1429,6 @@ async def _event_zoom_info(client: IndicoClient, event_id: int) -> EventZoomInfo
             "zoom_links": links,
             "passcodes": passcodes,
             "calendar_export_status": status,
-            "public_videoconferences": public_meetings,
-            "public_page_status": page_status,
         }
     )
     if _json_bytes(result) > MAX_RESULT_BYTES:

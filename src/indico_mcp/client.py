@@ -31,7 +31,7 @@ _ParamValue = str | int | float | bool | None
 # "OAuth error: ..." near its end; on indico.cern.ch the page is ~95 KB with
 # the message at ~92 KB.
 _MAX_ERROR_BODY = 256 * 1024
-_MAX_ZOOM_SOURCE = 512 * 1024
+_MAX_CALENDAR_BYTES = 512 * 1024
 
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
@@ -411,18 +411,15 @@ class IndicoClient:
         self._raise_for_indico_error(resp, context, scope="read:legacy_api")
         return _success_body(resp, context)
 
-    async def _zoom_source(
-        self,
-        path: str,
-        media_type: str,
-        headers: dict[str, str],
-    ) -> bytes:
-        """Read one bounded calendar or public page from this Indico instance."""
+    async def category_calendar(self, category_id: int, day: str) -> bytes:
+        """Stream one day of the caller's category calendar with a size limit."""
+        path = f"export/categ/{category_id}.ics"
         try:
             async with self._http.stream(
                 "GET",
                 f"{self._base_url}/{path}",
-                headers={"Accept": media_type, **headers},
+                params={"from": day, "to": day},
+                headers={"Accept": "text/calendar", **self._auth_headers()},
                 follow_redirects=False,
             ) as resp:
                 if not resp.is_success:
@@ -432,36 +429,19 @@ class IndicoClient:
                     .partition(";")[0]
                     .strip()
                     .lower()
-                    != media_type
+                    != "text/calendar"
                 ):
-                    msg = "Zoom lookup source unavailable."
+                    msg = "Category calendar unavailable."
                     raise IndicoError(msg, resp.status_code)
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
-                    if len(body) + len(chunk) > _MAX_ZOOM_SOURCE:
-                        msg = "Zoom lookup source exceeds 512 KiB."
+                    if len(body) + len(chunk) > _MAX_CALENDAR_BYTES:
+                        msg = "Category calendar exceeds 512 KiB."
                         raise IndicoError(msg, category="too_large")
                     body.extend(chunk)
                 return bytes(body)
         except httpx.RequestError as exc:
             raise _network_error(exc, "reading Zoom meeting metadata") from exc
-
-    async def event_calendar(self, event_id: int) -> bytes:
-        """Fetch a permission-filtered iCalendar with the current caller's token."""
-        return await self._zoom_source(
-            f"export/event/{event_id}.ics",
-            "text/calendar",
-            self._auth_headers(),
-        )
-
-    async def public_videoconference_page(self, event_id: int) -> str:
-        """Read the public page anonymously, using the cookie-free client."""
-        body = await self._zoom_source(
-            f"event/{event_id}/videoconference/",
-            "text/html",
-            {"Accept-Language": "en"},
-        )
-        return body.decode("utf-8", errors="replace")
 
     async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /api/{path}."""

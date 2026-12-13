@@ -1,4 +1,4 @@
-"""Extract Zoom metadata from Indico descriptions and public room cards."""
+"""Extract Zoom metadata from Indico descriptions and calendar entries."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-from bs4 import BeautifulSoup
+from icalendar import Calendar
 
 
 def zoom_links(description: str | None) -> list[str]:
@@ -47,49 +47,13 @@ def calendar_passcodes(description: str | None) -> list[str]:
     )
 
 
-def public_zoom_meetings(page: str) -> list[dict[str, str]]:
-    """Read recognized Zoom cards from Indico's public videoconference page."""
-    soup = BeautifulSoup(page, "html.parser")
-    container = soup.select_one(".vc-room-list")
-    if container is None:
-        return []
-    meetings = []
-    scope, linked_title = "unknown", None
-    for child in container.find_all(recursive=False):
-        if "event-service-association-title" in (child.get("class") or []):
-            subtitle = child.select_one(".event-service-association-subtitle")
-            label = subtitle.get_text(" ", strip=True).lower() if subtitle else ""
-            scope = {
-                "event": "event",
-                "session": "session",
-                "contribution": "contribution",
-            }.get(label, "unknown")
-            if subtitle:
-                subtitle.extract()
-            linked_title = child.get_text(" ", strip=True) or None
-        elif child.name == "ind-vc-room-segment" and child.select_one(
-            "ind-vc-zoom-join-button"
-        ):
-            room = child.select_one(".vc-room-name")
-            field = child.select_one('input[name^="vc-room-url-"]')
-            value = field.get("value") if field else None
-            urls = zoom_links(value) if isinstance(value, str) else []
-            item = {"scope": scope}
-            if linked_title:
-                item["linked_title"] = linked_title
-            if room:
-                item["name"] = room.get_text(" ", strip=True)
-            if urls:
-                item["join_url"] = urls[0]
-            for header in child.select(".item > .header"):
-                if header.get_text(" ", strip=True).casefold() == "passcode":
-                    parent = header.parent
-                    if parent is None:
-                        continue
-                    header.extract()
-                    value = parent.get_text(" ", strip=True)
-                    if value:
-                        item["passcode"] = value
-                    break
-            meetings.append(item)
-    return meetings
+def event_calendar_description(ics: bytes, uid: str) -> str | None:
+    """Return only the requested event's description, rejecting ambiguous UIDs."""
+    matches = [
+        component
+        for component in Calendar.from_ical(ics).walk("VEVENT")
+        if str(component.get("UID", "")) == uid
+    ]
+    if len(matches) != 1:
+        return None
+    return str(matches[0].get("DESCRIPTION", ""))
