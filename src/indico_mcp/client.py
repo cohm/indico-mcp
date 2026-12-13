@@ -569,6 +569,16 @@ class IndicoClient:
         )
         return IndicoError(msg, 403, category="auth_required")
 
+    def _no_download_scope_error(self, exc: IndicoError, url: str) -> IndicoError:
+        """Return the error for a token that both the export and display URL refuse."""
+        msg = (
+            f"Indico rejected the token for file {url}: it has neither the "
+            f"'read:legacy_api' scope ({_SCOPE_TOKEN_TYPES['read:legacy_api']}, "
+            "which the other tools need too) nor 'read:everything'. A token with "
+            f"either scope can fetch this file. {self._credential_hint}"
+        )
+        return IndicoError(msg, exc.status_code, category="insufficient_scope")
+
     async def download(
         self, url: str, max_size: int = 100 * 1024 * 1024
     ) -> DownloadResult:
@@ -623,9 +633,16 @@ class IndicoClient:
                 # read:legacy_api.
                 async with self._http.stream("GET", url, headers=headers) as resp:
                     self._check_final_host(resp, url)
-                    return await self._finish_download(
-                        resp, url, max_size, "read:everything"
-                    )
+                    try:
+                        return await self._finish_download(
+                            resp, url, max_size, "read:everything"
+                        )
+                    except IndicoError as exc:
+                        # After the export refused the token's scope, a scope
+                        # refusal here means the token has neither scope.
+                        if export_url and exc.category == "insufficient_scope":
+                            raise self._no_download_scope_error(exc, url) from exc
+                        raise
         except httpx.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
         except TimeoutError:

@@ -510,14 +510,18 @@ async def test_download_everything_token_without_access_keeps_the_display_403(cl
 
 @respx.mock
 async def test_download_token_with_neither_scope_is_told_which_token_it_needs(client):
-    # The refusal comes from the display URL, which checks read:everything.
+    # The export refused the token's scope and so did the display URL: the
+    # token has neither, and either would fetch the file.
     respx.get(EXPORT_URL).mock(return_value=EXPORT_WRONG_SCOPE)
     respx.get(DISPLAY_URL).mock(return_value=DISPLAY_WRONG_SCOPE)
     with pytest.raises(IndicoError) as exc:
         await client.download(DISPLAY_URL)
     assert exc.value.category == "insufficient_scope"
-    assert "'read:everything' scope" in str(exc.value)
-    assert "read:legacy_api" not in str(exc.value)
+    assert exc.value.status_code == 403
+    message = str(exc.value)
+    assert "'read:legacy_api'" in message
+    assert "Classic API (read only)" in message
+    assert "'read:everything'" in message
 
 
 @respx.mock
