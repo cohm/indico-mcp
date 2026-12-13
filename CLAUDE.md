@@ -2,7 +2,7 @@
 
 MCP server that exposes the [Indico](https://getindico.io/) meeting agenda
 system (categories, events, contributions, attachments, room booking) as tools
-for LLMs. Built on [FastMCP](https://gofastmcp.com) and `httpx`.
+for LLMs. Built on [FastMCP](https://gofastmcp.com) and `httpx2`.
 
 ## Architecture
 

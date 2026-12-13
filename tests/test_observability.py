@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 import uvicorn
 from fastmcp import Client
@@ -34,8 +34,8 @@ def log_lines(json_log: io.StringIO) -> Callable[[], list[dict[str, Any]]]:
 
     def read() -> list[dict[str, Any]]:
         entries = [json.loads(line) for line in json_log.getvalue().splitlines()]
-        # The tests' own HTTP client logs its requests through httpx.
-        return [e for e in entries if e["logger"] != "httpx"]
+        # The tests' own HTTP client logs its requests through httpx2.
+        return [e for e in entries if e["logger"] != "httpx2"]
 
     return read
 
@@ -89,8 +89,8 @@ def _app(health_status: int) -> Starlette:
 
 
 async def _get(app: Starlette, method: str, path: str, **headers: str) -> None:
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="http://t") as http:
         await http.request(method, path, headers=headers)
 
 

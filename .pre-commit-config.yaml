@@ -49,10 +49,10 @@ repos:
         additional_dependencies:
           - pytest
           - fastmcp==4.2.6
-          - httpx
+          - httpx2
           - pydantic
           - python-dotenv
-          - respx
+          - httpx2-respx
 
   - repo: https://github.com/codespell-project/codespell
     rev: "57b21406f092110c18776e39b0bda50d37c945c8" # frozen: v2.4.3

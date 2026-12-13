@@ -16,7 +16,7 @@ rejection test runs.
 
 import os
 
-import httpx
+import httpx2
 import pytest
 from _servers import free_port, serve
 from fastmcp import Client
@@ -51,7 +51,7 @@ async def test_real_indico_rejects_an_unknown_token():
 
 
 async def test_unknown_token_gets_401_from_indico_mcp(indico_mcp_url):
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         resp = await http.post(
             f"{indico_mcp_url}/mcp",
             json={
