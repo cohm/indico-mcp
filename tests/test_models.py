@@ -1,3 +1,5 @@
+import zoneinfo
+
 import pytest
 from pydantic import ValidationError
 
@@ -297,3 +299,25 @@ def test_contribution_ids_are_numbers_unless_legacy_strings(raw, expected):
 )
 def test_full_name_joins_what_indico_gives(user, name):
     assert user_full_name(user) == name
+
+
+@pytest.fixture
+def no_system_tz_database():
+    """Hide the operating system's zoneinfo files, as on Windows.
+
+    zoneinfo then has only the tzdata package to fall back on. Its cache is
+    cleared on both sides so neither earlier nor later tests see a zone loaded
+    under the other search path.
+    """
+    saved = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath(to=[])
+    zoneinfo.ZoneInfo.clear_cache()
+    yield
+    zoneinfo.reset_tzpath(to=saved)
+    zoneinfo.ZoneInfo.clear_cache()
+
+
+@pytest.mark.usefixtures("no_system_tz_database")
+def test_date_str_keeps_offset_without_system_tz_database():
+    value = {"date": "2024-07-22", "time": "19:00:00", "tz": "Europe/Zurich"}
+    assert _date_str(value) == "2024-07-22T19:00:00+02:00"
