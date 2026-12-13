@@ -31,7 +31,7 @@ it directly.
 | `image.pullPolicy`                          | `IfNotPresent`            | Image pull policy                                                     |
 | `imagePullSecrets`                          | `[]`                      | Pull secrets for the pixi image                                       |
 | `nameOverride` / `fullnameOverride`         | `""`                      | Override the chart name / the full resource name                      |
-| `indicoMcp.version`                         | `0.0.0`                   | indico-mcp release pinned into the rendered `pixi.toml`               |
+| `indicoMcp.version`                         | `0.1.0`                   | indico-mcp release pinned into the rendered `pixi.toml`               |
 | `indicoMcp.extraPixiDependencies`           | `{}`                      | Extra conda-forge deps merged into `pixi.toml` (name -> spec)         |
 | `indicoMcp.pixiLockContent`                 | `""`                      | Frozen `pixi.lock` for reproducible installs (`--set-file`)           |
 | `replicaCount`                              | `1`                       | Deployment replicas (the server is stateless)                         |
