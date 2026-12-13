@@ -426,7 +426,7 @@ async def test_discover_rooms_returns_a_typed_summary(mcp_env):
 @respx.mock
 async def test_download_attachment_reports_size_in_bytes(mcp_env):
     url = f"{BASE}/event/1/attachments/2/3/slides.pdf"
-    respx.get(url).mock(
+    respx.get(f"{BASE}/export/event/1/material/2/3.bin").mock(
         return_value=httpx.Response(
             200, content=b"%PDF-1.4", headers={"content-type": "application/pdf"}
         )
