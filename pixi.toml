@@ -2,14 +2,17 @@
 authors = ["Christian Ohm <christian.ohm@cern.ch>"]
 name = "indico-mcp"
 channels = ["conda-forge"]
-platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
-preview = ["pixi-build"]
-exclude-newer = "7d"
-
-[system-requirements]
 # glibc >= 2.34: fastmcp >= 4.2 needs aiofile >= 3.12.3, whose caio >= 0.12
 # requires it (on linux-aarch64 the solver otherwise falls back to fastmcp 4.1).
-libc = "2.34"
+platforms = [
+  { name = "linux-64-glibc-2-34", subdir = "linux-64", glibc = "2.34" },
+  { name = "linux-aarch64-glibc-2-34", subdir = "linux-aarch64", glibc = "2.34" },
+  "osx-64",
+  "osx-arm64",
+  "win-64",
+]
+preview = ["pixi-build"]
+exclude-newer = "7d"
 
 [dependencies]
 indico-mcp = { path = "./" }
