@@ -7,10 +7,10 @@ description: |
   Indico credential of its own.
 type: application
 # Chart version, kept in lockstep with appVersion by tbump.toml.
-version: 0.0.0
+version: 0.1.0
 # indico-mcp release the chart deploys by default (pinned into the rendered
 # pixi.toml). Override with indicoMcp.version in values.
-appVersion: "0.0.0"
+appVersion: "0.1.0"
 keywords:
   - indico
   - mcp

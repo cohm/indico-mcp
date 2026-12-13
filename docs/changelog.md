@@ -9,7 +9,7 @@ GitHub generates each release's list of merged pull requests (see
 existing MCP client or deployment has to adapt to. Copy the section for a
 release into the top of its GitHub release body.
 
-## Unreleased (0.1.0)
+## 0.1.0 (2026-12-13)
 
 0.1.0 is the first release on PyPI and conda-forge. Anyone who ran the server
 from a git checkout before it should read the breaking changes below; the tool
@@ -104,7 +104,10 @@ outputs changed shape in #20, #21 and #22.
   depends on `caio` 0.12, which requires it (#39). The Helm chart's pixi image
   has glibc 2.35.
 - The server's HTTP client is httpx2, which the MCP SDK already uses. httpx is
-  no longer a dependency.
+  no longer a dependency (#54).
+- `tzdata` is a dependency, so event times keep their UTC offset where the
+  operating system has no timezone database, such as Windows and slim container
+  images (#55).
 
 ### New
 
@@ -116,8 +119,8 @@ outputs changed shape in #20, #21 and #22.
 - `--read-only` hides `book_room` and the tools that write to local disk.
 - `whoami` reports which Indico user the server acts as and whether Indico
   accepts its token.
-- `get_attachment_content` returns a file's contents inline, for HTTP mode,
-  where `download_attachment` is hidden.
+- `get_attachment_content` returns a file's contents inline, for HTTP mode and
+  `--read-only`, where `download_attachment` is hidden.
 - Concurrent tool calls are limited per caller (4) and per server process (16).
 - `INDICO_REQUEST_TIMEOUT` (default 60 s) bounds one Indico request in total
   (#38). Each step has its own timeout: 5 s per connect step and 45 s per wait
@@ -125,6 +128,9 @@ outputs changed shape in #20, #21 and #22.
   after a connection reset, as after a failed connect. Attachment downloads are
   never retried.
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
+- Windows is supported and tested in CI, both with pixi and with a uv install
+  (#58). `discover_rooms` can refresh an existing rooms cache on Windows (#56),
+  and `download_attachment` saves files under names Windows accepts (#57).
 
 ### Attachment downloads
 
@@ -162,6 +168,13 @@ outputs changed shape in #20, #21 and #22.
   `search_events_by_keyword` page through Indico's own order. A page with more
   to come adds a sentence to its `note` saying that events tied in that order
   can be repeated or skipped where pages meet (#45).
+
+### Known issues
+
+- On indico.cern.ch, `find_available_rooms`, `search_rooms` without a rooms
+  cache, `discover_rooms`, and `get_room_reservations` with `limit` of 100 or
+  more fail with HTTP 400: Indico refuses reservation exports of more than 100
+  records, and these tools ask for more (#53).
 
 ### Helm chart version
 

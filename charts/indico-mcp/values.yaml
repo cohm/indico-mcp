@@ -23,7 +23,7 @@ fullnameOverride: ""
 # -- indico-mcp release pinned into the rendered pixi.toml at /workspace.
 indicoMcp:
   # Conda-forge version of indico-mcp to install (==<version>).
-  version: "0.0.0"
+  version: "0.1.0"
   # Extra conda-forge dependencies merged into the rendered pixi.toml, as a
   # name -> version-spec map.
   extraPixiDependencies: {}
