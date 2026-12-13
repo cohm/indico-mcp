@@ -9,6 +9,7 @@ access:
 INDICO_E2E_URL selects the instance (default https://indico.cern.ch).
 """
 
+import logging
 import os
 
 import pytest
@@ -37,3 +38,25 @@ async def test_real_indico_refusal_of_an_unknown_token_is_reported():
         await client.aclose()
     assert exc.value.status_code == 400
     assert "HTML instead of JSON" not in str(exc.value)
+
+
+# A public file on indico.cern.ch (CHEP 2024's first bulletin).
+PUBLIC_ATTACHMENT = (
+    f"{E2E_URL}/event/1338689/attachments/2808243/4901158/chep2024_bulletin_no_1.pdf"
+)
+
+
+async def test_real_indico_public_attachment_downloads_anonymously(caplog):
+    caplog.set_level(logging.INFO, logger="httpx")
+    client = IndicoClient(InstanceConfig(name="e2e", base_url=E2E_URL, token=None))
+    try:
+        result = await client.download(PUBLIC_ATTACHMENT)
+    finally:
+        await client.aclose()
+    assert result.filename == "chep2024_bulletin_no_1.pdf"
+    assert result.content.startswith(b"%PDF")
+    # httpx logs one line per request: an anonymous caller skips the export
+    # and the display URL answers directly.
+    requests = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+    assert len(requests) == 1
+    assert PUBLIC_ATTACHMENT in requests[0]
