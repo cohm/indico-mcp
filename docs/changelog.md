@@ -9,7 +9,7 @@ GitHub generates each release's list of merged pull requests (see
 existing MCP client or deployment has to adapt to. Copy the section for a
 release into the top of its GitHub release body.
 
-## Unreleased (0.1.0)
+## 0.1.0 (2026-12-13)
 
 0.1.0 is the first release on PyPI and conda-forge. Anyone who ran the server
 from a git checkout before it should read the breaking changes below; the tool
