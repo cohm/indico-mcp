@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import pytest
 import respx
+from fastmcp import Client as MCPClient
 from icalendar import Calendar, Event
 
 from indico_mcp import server
@@ -18,6 +19,7 @@ def test_links_and_explicit_passcodes_are_extracted_without_host_spoofing():
         "https://example.zoom.us/j/123?pwd=synthetic&x=1"
     ]
     assert calendar_passcodes(description) == ["example"]
+    assert zoom_links(None) == []
     assert not zoom_links("https://zoom.us.evil.example/j/1 https://[bad")
     assert not calendar_passcodes("https://zoom.us/j/1?pwd=synthetic")
 
@@ -60,6 +62,18 @@ def test_public_page_retains_scope_and_only_visible_passcodes():
     assert "passcode" not in meetings[1]
 
 
+def test_incomplete_room_card_omits_missing_details_and_unrelated_fields():
+    html = """<div class="vc-room-list">
+      <div class="event-service-association-title"></div>
+      <ind-vc-room-segment>
+        <ind-vc-zoom-join-button></ind-vc-zoom-join-button>
+        <div class="item"><div class="header">Meeting ID</div>123</div>
+        <div class="item"><div class="header">Passcode</div>  </div>
+      </ind-vc-room-segment>
+    </div>"""
+    assert public_zoom_meetings(html) == [{"scope": "unknown"}]
+
+
 def test_links_preserve_first_occurrence_order():
     links = [f"https://zoom.us/j/{n}" for n in range(1000)]
     assert zoom_links(" ".join(links + links)) == links
@@ -79,17 +93,70 @@ async def zoom_client(monkeypatch):
             await client.aclose()
 
 
-async def test_event_calendar_and_anonymous_page(zoom_client):
-    calendar = zoom_client.get("/export/event/1.ics").respond(
+@respx.mock
+async def test_restricted_event_uses_token_only_for_exports(monkeypatch):
+    base = "https://indico.example"
+    monkeypatch.setenv("INDICO_BASE_URL", base)
+    monkeypatch.setenv("INDICO_TOKEN", "synthetic")
+    auth = {"Authorization": "Bearer synthetic"}
+    event = respx.get(f"{base}/export/event/1.json", headers=auth).respond(
+        json={"results": [{"url": f"{base}/event/1/"}]},
+        headers={"Set-Cookie": "session=synthetic; Path=/"},
+    )
+    calendar = respx.get(f"{base}/export/event/1.ics", headers=auth).respond(
         content=make_calendar(), headers={"Content-Type": "text/calendar"}
     )
-    zoom_client.get("/event/1/videoconference/").respond(403)
+    page = respx.get(f"{base}/event/1/videoconference/").respond(403)
+    async with MCPClient(server.app) as client:
+        result = await client.call_tool("get_event_zoom_info", {"event_id": 1})
+    assert event.call_count == calendar.call_count == page.call_count == 1
+    assert "Authorization" not in page.calls.last.request.headers
+    assert "Cookie" not in page.calls.last.request.headers
+    info = result.structured_content
+    assert info["calendar_export_status"] == "matched"
+    assert info["zoom_links"] == ["https://example.zoom.us/j/123?pwd=synthetic"]
+    assert info["passcodes"] == ["example"]
+    assert info["public_page_status"] == "auth_required"
+
+
+@pytest.mark.parametrize(
+    ("html", "status", "scopes"),
+    [
+        ("<html>Login</html>", "no_recognized_zoom", []),
+        (
+            """<div class="vc-room-list"><ind-vc-room-segment>
+            <ind-vc-zoom-join-button></ind-vc-zoom-join-button>
+            </ind-vc-room-segment></div>""",
+            "recognized",
+            ["unknown"],
+        ),
+    ],
+)
+async def test_public_page_survives_calendar_network_error(
+    zoom_client, html, status, scopes
+):
+    zoom_client.get("/export/event/1.ics").mock(side_effect=httpx.ReadTimeout)
+    zoom_client.get("/event/1/videoconference/").respond(html=html)
     result = await server.get_event_zoom_info(1)
-    assert calendar.call_count == 1
-    assert result.calendar_export_status == "matched"
-    assert result.zoom_links == ["https://example.zoom.us/j/123?pwd=synthetic"]
-    assert result.passcodes == ["example"]
-    assert result.public_page_status == "auth_required"
+    assert result.calendar_export_status == "upstream_unavailable"
+    assert result.public_page_status == status
+    assert [room.scope for room in result.public_videoconferences] == scopes
+
+
+async def test_oversized_zoom_result_directs_caller_to_event(zoom_client):
+    zoom_client.get("/export/event/1.ics").respond(404)
+    name = "x" * server.MAX_RESULT_BYTES
+    zoom_client.get("/event/1/videoconference/").respond(
+        html=f"""<div class="vc-room-list"><ind-vc-room-segment>
+        <div class="vc-room-name">{name}</div>
+        <ind-vc-zoom-join-button></ind-vc-zoom-join-button>
+        </ind-vc-room-segment></div>"""
+    )
+    with pytest.raises(
+        IndicoToolError, match="Open the Indico page for event 1"
+    ) as exc:
+        await server.get_event_zoom_info(1)
+    assert exc.value.category == "too_large"
 
 
 @pytest.mark.parametrize(
