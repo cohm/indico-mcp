@@ -1013,3 +1013,21 @@ async def test_download_attachment_reports_an_unwritable_path(monkeypatch, tmp_p
     assert text.startswith("[invalid_argument] ")
     assert str(blocker / "f.pdf") in text
     assert "save_to" in text
+
+
+@respx.mock
+async def test_download_attachment_never_overwrites(monkeypatch, tmp_path):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    url = "https://indico.example/event/1/attachments/2/3/f.pdf"
+    respx.get(url).mock(return_value=httpx.Response(200, content=b"new"))
+    target = tmp_path / "f.pdf"
+    target.write_bytes(b"old")
+    (tmp_path / "f_1.pdf").write_bytes(b"older")
+    async with Client(server.app) as c:
+        result = await c.call_tool(
+            "download_attachment", {"download_url": url, "save_to": str(target)}
+        )
+
+    assert result.structured_content["path"] == str(tmp_path / "f_2.pdf")
+    assert (tmp_path / "f_2.pdf").read_bytes() == b"new"
+    assert target.read_bytes() == b"old"
