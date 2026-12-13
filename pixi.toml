@@ -2,7 +2,7 @@
 authors = ["Christian Ohm <christian.ohm@cern.ch>"]
 name = "indico-mcp"
 channels = ["conda-forge"]
-platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64"]
+platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
 preview = ["pixi-build"]
 exclude-newer = "7d"
 
