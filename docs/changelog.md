@@ -108,8 +108,8 @@ outputs changed shape in #20, #21 and #22.
 
 ### New
 
-- `get_event_zoom_info` finds Zoom links and labelled passcodes in an
-  event's description and its category calendar entry (#48).
+- `get_event_zoom_info` finds Zoom links and labelled passcodes in an event's
+  description and its category calendar entry (#48).
 - HTTP transport (`--transport http`) for shared deployments. Each request
   carries the caller's own Indico token, which is checked against Indico before
   any tool runs. See [HTTP deployment](http-deployment.md).

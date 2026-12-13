@@ -481,17 +481,17 @@ optionally the configured `instance`.
 
 **Modes:** `stdio`, `stdio --read-only`, `http`, `http --read-only`
 
-The tool reads the event description and requests the category calendar for
-the event's UTC start date with the caller's credentials. This export can
-include Zoom links missing from the individual event export. Only a unique
-match on the event UID contributes calendar details. The two requests share
-one `INDICO_REQUEST_TIMEOUT` budget. The calendar is limited to 512 KiB.
+The tool reads the event description and requests the category calendar for the
+event's UTC start date with the caller's credentials. This export can include
+Zoom links missing from the individual event export. Only a unique match on the
+event UID contributes calendar details. The two requests share one
+`INDICO_REQUEST_TIMEOUT` budget. The calendar is limited to 512 KiB.
 
 `calendar_export_status` reports `matched`, `missing_metadata`,
 `event_not_uniquely_found`, `invalid_calendar` or a source error such as
-`token_rejected` or `too_large`. A match does not guarantee a Zoom link.
-The `zoom_links` and explicitly labelled `passcodes` may refer to different
-rooms. Share join details only as requested.
+`token_rejected` or `too_large`. A match does not guarantee a Zoom link. The
+`zoom_links` and explicitly labelled `passcodes` may refer to different rooms.
+Share join details only as requested.
 
 ---
 
