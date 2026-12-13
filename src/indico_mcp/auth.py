@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
-import httpx
+import httpx2
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
@@ -113,13 +113,13 @@ class IndicoTokenVerifier(TokenVerifier):
         self._cache: dict[str, _CacheEntry] = {}
         # One connection pool for every check, open for the server's lifetime
         # (the lifespan enters this verifier), with an explicit timeout (AF guide X5).
-        self._http: httpx.AsyncClient | None = None
+        self._http: httpx2.AsyncClient | None = None
 
     async def __aenter__(self) -> Self:
         """Open the HTTP client the token checks share."""
         # Redirects are not followed, so the token never goes to another host.
         # Shared by every caller, so it stores no cookies.
-        self._http = httpx.AsyncClient(timeout=10.0, cookies=refuse_all_cookies())
+        self._http = httpx2.AsyncClient(timeout=10.0, cookies=refuse_all_cookies())
         return self
 
     async def __aexit__(
@@ -159,7 +159,7 @@ class IndicoTokenVerifier(TokenVerifier):
 
         if not token.isascii():
             # Uvicorn decodes header bytes as latin-1, but an Indico token is
-            # ASCII, and httpx could not encode this one for the check.
+            # ASCII, and httpx2 could not encode this one for the check.
             log.warning("Token refused: it contains non-ASCII characters")
             return None
         if self._http is None:
@@ -173,7 +173,7 @@ class IndicoTokenVerifier(TokenVerifier):
                     "Accept": "application/json",
                 },
             )
-        except httpx.RequestError as exc:
+        except httpx2.RequestError as exc:
             msg = f"Network error verifying token at {self._user_url}: {exc}"
             raise IndicoUnavailableError(msg) from exc
 
