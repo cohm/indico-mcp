@@ -31,6 +31,7 @@ dynamic = ["version"]
 dependencies = [
   "fastmcp>=4.2.0,<5",
   "httpx2>=2.0.0",
+  "icalendar>=6.0",
   "python-dotenv>=1.0",
   "pydantic>=2.12",  # Field(exclude_if=...) on result models
   "tzdata>=2024.1",  # IANA zones where the OS has none (Windows, slim images)

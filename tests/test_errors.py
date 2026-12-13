@@ -18,6 +18,8 @@ CATEGORISED = re.compile(r"^\[[a-z_]+\] \S")
 class RaisingClient:
     """Stands in for IndicoClient; every request fails with one IndicoError."""
 
+    request_timeout = 60
+
     def __init__(self, error: IndicoError) -> None:
         self.error = error
 
@@ -39,6 +41,8 @@ class RaisingClient:
 
 class EmptyClient:
     """Stands in for IndicoClient; Indico answers every request with no results."""
+
+    request_timeout = 60
 
     async def export(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"count": 0, "results": []}
@@ -66,6 +70,7 @@ INDICO_CALLS: dict[str, dict[str, Any]] = {
     "search_category_events": {"category_id": 1},
     "get_category_contributions": {"category_id": 1},
     "get_event_details": {"event_id": 1},
+    "get_event_zoom_info": {"event_id": 1},
     "get_event_contributions": {"event_id": 1},
     "get_event_sessions": {"event_id": 1},
     "search_events_by_keyword": {"keyword": "x"},
@@ -146,6 +151,7 @@ async def test_a_not_found_from_indico_names_a_lookup_tool(monkeypatch):
     "tool",
     [
         "get_event_details",
+        "get_event_zoom_info",
         "get_event_contributions",
         "get_event_sessions",
         "list_event_attachments",

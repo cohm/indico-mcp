@@ -31,6 +31,7 @@ _ParamValue = str | int | float | bool | None
 # "OAuth error: ..." near its end; on indico.cern.ch the page is ~95 KB with
 # the message at ~92 KB.
 _MAX_ERROR_BODY = 256 * 1024
+_MAX_CALENDAR_BYTES = 512 * 1024
 
 # The export API answers a bearer token it refuses with HTTP 400 and an HTML
 # error page containing e.g. "OAuth error: invalid_token: <description>".
@@ -444,6 +445,38 @@ class IndicoClient:
         context = f"export resource '{resource}'"
         self._raise_for_indico_error(resp, context, scope="read:legacy_api")
         return _success_body(resp, context)
+
+    async def category_calendar(self, category_id: int, day: str) -> bytes:
+        """Stream one day of the caller's category calendar with a size limit."""
+        path = f"export/categ/{category_id}.ics"
+        try:
+            async with self._http.stream(
+                "GET",
+                f"{self._base_url}/{path}",
+                params={"from": day, "to": day},
+                headers={"Accept": "text/calendar", **self._auth_headers()},
+                follow_redirects=False,
+            ) as resp:
+                if not resp.is_success:
+                    await self._raise_for_download_error(resp, path, "read:legacy_api")
+                if (
+                    resp.headers.get("content-type", "")
+                    .partition(";")[0]
+                    .strip()
+                    .lower()
+                    != "text/calendar"
+                ):
+                    msg = "Category calendar unavailable."
+                    raise IndicoError(msg, resp.status_code)
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if len(body) + len(chunk) > _MAX_CALENDAR_BYTES:
+                        msg = "Category calendar exceeds 512 KiB."
+                        raise IndicoError(msg, category="too_large")
+                    body.extend(chunk)
+                return bytes(body)
+        except httpx2.RequestError as exc:
+            raise _network_error(exc, "reading Zoom meeting metadata") from exc
 
     async def api(self, path: str, **params: _ParamValue) -> dict[str, Any]:
         """GET /api/{path}."""

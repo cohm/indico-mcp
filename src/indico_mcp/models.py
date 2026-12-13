@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
+from .errors import ErrorCategory
+
 
 def _date_str(d: dict[str, Any] | str | None) -> str | None:
     """Convert an Indico {date, time, tz} dict to an ISO 8601 string.
@@ -378,6 +380,29 @@ class CategoryContribution(Contribution):
     event_id: int | None = _optional("Event ID; pass to get_event_details.")
     event_title: str | None = _optional("Event title.")
     event_start: str | None = _optional(f"Event start. {ISO_DATETIME}")
+
+
+CalendarExportStatus = (
+    Literal[
+        "matched", "event_not_uniquely_found", "invalid_calendar", "missing_metadata"
+    ]
+    | ErrorCategory
+)
+
+
+class EventZoomInfo(_Result):
+    """Meeting details and lookup status for one Indico event."""
+
+    id: int = Field(description="Indico event ID.")
+    title: str | None = _optional("Event title.")
+    url: str | None = _optional("Indico event URL.")
+    zoom_links: list[str] = Field(
+        description="Unscoped links from the event description and calendar."
+    )
+    passcodes: list[str] = Field(description="Explicitly labelled, unscoped passcodes.")
+    calendar_export_status: CalendarExportStatus = Field(
+        description="Whether the requested event was matched in the calendar."
+    )
 
 
 class Event(_Result):

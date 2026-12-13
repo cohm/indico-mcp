@@ -48,6 +48,20 @@ async def indico():
     await client.aclose()
 
 
+async def test_event_zoom_info(mcp):
+    # Keep meeting details out of pytest's --showlocals on assertion failures.
+    async def lookup_structure() -> tuple[int, str, bool]:
+        result = await mcp.call_tool("get_event_zoom_info", {"event_id": 1752967})
+        info = result.structured_content
+        return (
+            info["id"],
+            info["calendar_export_status"],
+            any(isinstance(url, str) for url in info["zoom_links"]),
+        )
+
+    assert await lookup_structure() == (1752967, "matched", True)
+
+
 class TestFindEventsByTitleOnIndico:
     async def test_reveals_category_of_ichep_2024(self, mcp):
         result = await mcp.call_tool(

@@ -48,6 +48,7 @@ repos:
         args: []
         additional_dependencies:
           - pytest
+          - icalendar>=6.0
           - fastmcp==4.2.6
           - httpx2
           - pydantic
