@@ -3,8 +3,9 @@
 Agents fan out: one caller's burst of parallel tool calls would otherwise
 reach Indico all at once, and every other user of the same instance would feel
 it (AF guide B3). Each tool call holds one slot for its caller and one of the
-server's, for as long as it runs. A call that cannot get both within a few
-seconds is refused with a tool error that says to retry.
+server's, for as long as it runs. A call that cannot get both within one
+deadline of a few seconds is refused with a tool error that says to retry
+with fewer calls in parallel: excess calls never queue without bound.
 
 The caller is the verified identity of the request: the Indico user ID in HTTP
 mode. Over stdio there is one local user, whose own fan-out the per-caller
@@ -30,7 +31,9 @@ if TYPE_CHECKING:
 # Tool calls one caller may have running at once, and the server in all.
 PER_CALLER_CONCURRENCY = 4
 TOTAL_CONCURRENCY = 16
-# How long an excess call waits for a free slot before it is refused.
+# How long an excess call waits for both slots together before it is refused.
+# A gateway's per-tool timeout must exceed this plus INDICO_REQUEST_TIMEOUT for
+# a call that makes one Indico request (docs/http-deployment.md).
 WAIT_SECONDS = 5.0
 
 
@@ -100,9 +103,12 @@ class CallerConcurrencyLimit(Middleware):
         else:
             self._callers[caller] = (semaphore, users - 1)
 
-    async def _acquire(self, semaphore: asyncio.Semaphore, refusal: str) -> None:
+    @staticmethod
+    async def _acquire(
+        semaphore: asyncio.Semaphore, deadline: float, refusal: str
+    ) -> None:
         try:
-            async with asyncio.timeout(self._wait):
+            async with asyncio.timeout_at(deadline):
                 await semaphore.acquire()
         except TimeoutError:
             raise IndicoToolError(refusal, category="rate_limited") from None
@@ -116,18 +122,22 @@ class CallerConcurrencyLimit(Middleware):
     ) -> ToolResult:
         """Run the call holding a slot for its caller and one of the server's."""
         self._bind_to_running_loop()
+        # One deadline for both waits, so the total never exceeds self._wait.
+        deadline = asyncio.get_running_loop().time() + self._wait
         caller = self._key(context)
         if caller is None:
-            return await self._run(context, call_next)
+            return await self._run(context, call_next, deadline)
         semaphore = self._join(caller)
         try:
             await self._acquire(
                 semaphore,
+                deadline,
                 f"Too many Indico calls from you at once (at most {self._per_caller}). "
-                "This is transient: retry when an earlier call has finished.",
+                "This is transient: retry when an earlier call has finished, and "
+                "make fewer calls in parallel.",
             )
             try:
-                return await self._run(context, call_next)
+                return await self._run(context, call_next, deadline)
             finally:
                 semaphore.release()
         finally:
@@ -139,11 +149,14 @@ class CallerConcurrencyLimit(Middleware):
         call_next: Callable[
             [MiddlewareContext[mt.CallToolRequestParams]], Awaitable[ToolResult]
         ],
+        deadline: float,
     ) -> ToolResult:
         await self._acquire(
             self._total,
+            deadline,
             f"The server is at its limit of {self._total_limit} concurrent "
-            "Indico calls. This is transient: retry shortly.",
+            "Indico calls. This is transient: retry shortly, with fewer calls "
+            "in parallel.",
         )
         try:
             return await call_next(context)

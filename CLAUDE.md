@@ -157,7 +157,10 @@ pixi run pre-commit-install
   page ("OAuth error: invalid_token ..."), not 401;
   `IndicoClient._raise_for_indico_error` recognises it.
 - Releases are tags: `pixi run -e dev tbump X.Y.Z`, then publish a GitHub
-  release from the tag to upload to PyPI (cd.yml, trusted publishing).
+  release from the tag to upload to PyPI (cd.yml, trusted publishing). Before
+  tagging, rename `docs/changelog.md`'s "Unreleased" section to the version;
+  paste that section above GitHub's generated notes in the release body. tbump
+  also moves the chart's `version`, `appVersion` and `indicoMcp.version`.
 
 ## Testing against a real instance
 

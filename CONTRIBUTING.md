@@ -5,7 +5,8 @@ code are all welcome.
 
 ## Development setup
 
-The project uses [pixi](https://pixi.sh) for environments and tasks, as CI does:
+The project uses [pixi](https://pixi.sh) for environments and tasks, as CI does.
+Pixi is the only supported setup for development; no other path is tested:
 
 ```bash
 pixi install
@@ -23,11 +24,11 @@ pixi run docs-serve    # build and serve the docs locally
 ```
 
 `pixi run test` uses Python 3.14; `pixi run -e py311 test` (or `py312`, `py313`)
-picks another version. Without pixi, `uv run --group dev pytest` also works.
+picks another version.
 
 The quick suite runs offline and needs no Indico token. It mocks HTTP with
-[respx](https://lundberg.github.io/respx/) and replaces the Indico client in
-tool-level tests (see `tests/test_server.py`), and
+[httpx2-respx](https://github.com/Mergifyio/httpx2-respx) and replaces the
+Indico client in tool-level tests (see `tests/test_server.py`), and
 `tests/test_http_transport.py` runs the HTTP transport against a stand-in Indico
 on loopback ports. `tests/conftest.py` clears all `INDICO_*` environment
 variables for each test, so your local `.env` doesn't affect results.

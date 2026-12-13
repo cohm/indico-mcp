@@ -22,11 +22,34 @@ They seed the discover_rooms tool and are used as fallback when no rooms cache e
 Run discover_rooms once to build a full catalogue; after that the cache is used instead.
 """
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# Seconds one Indico request may take in all (INDICO_REQUEST_TIMEOUT): a read
+# with its retry and whole body, or a download with its whole body. A cold
+# export of a large category on indico.cern.ch takes about 20-30 s.
+DEFAULT_REQUEST_TIMEOUT = 60.0
+
+
+def _request_timeout() -> float:
+    raw = os.getenv("INDICO_REQUEST_TIMEOUT") or ""
+    if not raw.strip():
+        return DEFAULT_REQUEST_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value <= 0:
+        msg = (
+            f"INDICO_REQUEST_TIMEOUT='{raw}' is not a positive number of seconds "
+            f"(the default is {DEFAULT_REQUEST_TIMEOUT:g})."
+        )
+        raise ValueError(msg)
+    return value
 
 
 @dataclass
@@ -53,6 +76,7 @@ class Config:
         self._instances: dict[str, InstanceConfig] = {}
         self._default: str = ""
         self._load()
+        self.request_timeout = _request_timeout()
 
     def _load(self) -> None:
         instances_env = os.getenv("INDICO_INSTANCES")

@@ -18,8 +18,7 @@ caller.
 There is no published indico-mcp image. An init container runs the
 `ghcr.io/prefix-dev/pixi` image and installs the pinned `indicoMcp.version` from
 conda-forge into a shared volume; the main container then runs
-`indico-mcp --transport http` from that environment. This is the same runtime as
-the rucio-mcp and ami-mcp charts.
+`indico-mcp --transport http` from that environment.
 
 !!! note "Needs a conda-forge release"
 
@@ -32,7 +31,8 @@ the rucio-mcp and ami-mcp charts.
 
 - A Kubernetes cluster and Helm 3+.
 - Egress from the pod on port 443, to conda-forge (the install at each pod
-  start) and to the Indico instance.
+  start, see [Freezing the deployed version](#freezing-the-deployed-version))
+  and to the Indico instance.
 - An ingress controller, only if you set `ingress.enabled=true`.
 
 ## Install
@@ -65,6 +65,24 @@ HTTP mode always hides the tools that write to the server's disk
 `readOnly` additionally hides `book_room`. See the chart's README
 (`charts/indico-mcp/README.md`) and `values.yaml` for every value.
 
+## Deploying from a release tag
+
+The chart is not published to a Helm repository; it lives in this repository at
+`charts/indico-mcp`. Deploy it from a release tag (`vX.Y.Z`), not from `main`.
+Each release moves the chart's `version`, its `appVersion` and
+`indicoMcp.version` together, so a tag pins a chart and the indico-mcp release
+it installs as a matching pair. A commit on `main` may carry template changes
+under the previous chart version, which tools that cache charts by version would
+skip.
+
+```bash
+git clone --depth 1 --branch vX.Y.Z https://github.com/cohm/indico-mcp
+helm install indico-mcp ./indico-mcp/charts/indico-mcp -n mcp --create-namespace
+```
+
+A GitOps tool does the same with a git source pinned to the tag and the chart
+path `./charts/indico-mcp`; bump the tag to upgrade.
+
 ## Exposing it directly
 
 To let MCP clients reach the server without a gateway, enable the Ingress. Each
@@ -75,6 +93,22 @@ helm upgrade indico-mcp ./charts/indico-mcp --reuse-values \
   --set ingress.enabled=true \
   --set ingress.host=indico-mcp.example.com
 ```
+
+The Ingress sets no `ingressClassName` and no annotations unless you give them,
+so the cluster's default IngressClass serves it. TLS is on, with the certificate
+in the Secret `<fullname>-tls` (or `ingress.tls.secretName`), which must exist.
+To have cert-manager issue it, and to pick an ingress class:
+
+```yaml
+ingress:
+  enabled: true
+  host: indico-mcp.example.com
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+```
+
+A client then connects with:
 
 ```json
 {
@@ -88,73 +122,19 @@ helm upgrade indico-mcp ./charts/indico-mcp --reuse-values \
 }
 ```
 
-## Deploying at an Analysis Facility with Flux
+## Behind an MCP gateway
 
-At the UChicago ATLAS AF, indico-mcp sits behind the AF MCP gateway (the
-af-mcp-platform credential broker). The broker's oauth21-direct provider
-`indico-cern` links each user's CERN Indico account, and the gateway forwards
-that user's own Indico token as the bearer on every call. Flux deploys the chart
-straight from a release tag of this repository; the chart is not published to a
-Helm repository. Bump the tag (and `indicoMcp.version`, which a release keeps
-equal to the chart's appVersion) together:
+A gateway in the cluster reaches the server through its Service, so leave
+`ingress.enabled=false`. The gateway must forward each user's own Indico token
+as the bearer; the server refuses a call without one.
+[Behind an MCP gateway](http-deployment.md#behind-an-mcp-gateway-an-example-from-one-site)
+in the HTTP deployment page shows one site's setup, with the Indico OAuth
+application and the gateway's configuration.
 
-```yaml
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: indico-mcp
-spec:
-  interval: 10m
-  ref:
-    tag: vX.Y.Z
-  timeout: 20s
-  url: https://github.com/cohm/indico-mcp
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: indico-mcp
-spec:
-  interval: 30m
-  chart:
-    spec:
-      chart: ./charts/indico-mcp
-      # Revision rebuilds the chart artifact on every GitRepository revision,
-      # not only when Chart.yaml's version changes.
-      reconcileStrategy: Revision
-      sourceRef:
-        kind: GitRepository
-        name: indico-mcp
-        namespace: mcp
-      interval: 10m
-  values:
-    # indico-mcp release installed at pod startup via pixi; bump with the tag.
-    indicoMcp:
-      version: "X.Y.Z"
-    # Every tool the AF exposes is a read-only lookup.
-    readOnly: true
-    indico:
-      baseUrl: "https://indico.cern.ch"
-    # Broker-only: no public route.
-    ingress:
-      enabled: false
-```
-
-The gateway's service entry points at the Service the release creates:
-
-```yaml
-- name: indico_service
-  prefix: indico
-  url: "http://indico-mcp.mcp.svc.cluster.local:80/mcp"
-  transport: http
-  auth_type: bearer # forwards the caller's linked Indico token
-  trust_tier: user-tier # acts only with the caller's own Indico token
-```
-
-The chart ships no NetworkPolicy; the AF adds one next to the HelmRelease that
-admits ingress only from the broker pods on port 8000, and allows egress to DNS
-and to port 443 (conda-forge for the install at pod start, and indico.cern.ch):
+The chart ships no NetworkPolicy. To admit only the gateway, add one next to the
+release; this one also allows DNS and egress on port 443 (conda-forge for the
+install at pod start, and the Indico instance). Replace the gateway's pod labels
+with your own:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -170,8 +150,7 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: af-mcp-platform
-              app.kubernetes.io/component: broker
+              app.kubernetes.io/name: my-mcp-gateway
       ports:
         - protocol: TCP
           port: 8000
@@ -198,23 +177,39 @@ or Grafana dashboard. `/healthz` backs the liveness and readiness probes and the
 and the main container) are rendered as-is via `toYaml`. By default both
 containers run as uid/gid 1000 (`runAsNonRoot`) on a read-only root filesystem,
 with all Linux capabilities dropped, no privilege escalation and the
-`RuntimeDefault` seccomp profile.
+`RuntimeDefault` seccomp profile. Pods do not mount a ServiceAccount token
+(`automountServiceAccountToken: false` on the pod and on a ServiceAccount the
+chart creates), since the server never calls the Kubernetes API.
 
-This is stricter than the rucio-mcp and ami-mcp charts, which run the pixi image
-as root. pixi only writes to the manifest directory (`/workspace/.pixi`) and its
-package cache (`~/.cache/rattler`). The chart sets `HOME=/workspace` in both
-containers, so the cache lands on the same `/workspace` emptyDir as the
-environment, and mounts an emptyDir at `/tmp`. With that, `pixi install`,
-`pixi shell-hook` and `indico-mcp` all run unprivileged (checked with the
+pixi only writes to the manifest directory (`/workspace/.pixi`) and its package
+cache (`~/.cache/rattler`). The chart sets `HOME=/workspace` in both containers,
+so the cache lands on the same `/workspace` emptyDir as the environment, and
+mounts an emptyDir at `/tmp`. With that, `pixi install`, `pixi shell-hook` and
+`indico-mcp` all run unprivileged (checked with the
 `ghcr.io/prefix-dev/pixi:0.69.0-jammy` image as uid 1000 with a read-only root
 filesystem: install, then serve `/healthz` from a second container sharing the
 volume). The cache and environment take about 500 MiB of the `/workspace`
 emptyDir.
 
+## Images
+
+Both images are pinned by digest as well as tag: the pixi image as
+`image.tag: "0.69.0-jammy@sha256:..."`, and the busybox image of the `helm test`
+pod. A tag that is pushed again upstream therefore cannot change what runs. To
+use another pixi image, set `image.tag` to the new tag with its digest, which
+`docker buildx imagetools inspect ghcr.io/prefix-dev/pixi:<tag>` prints.
+
 ## Freezing the deployed version
 
-The chart ships `pixi.toml` (pinning `indicoMcp.version`) but **no
-`pixi.lock`**, so `pixi install` resolves dependencies fresh at each pod start.
+!!! warning "Without a lock, every pod start resolves dependencies afresh"
+
+    The chart ships `pixi.toml`, which pins only `indicoMcp.version`, and **no
+    `pixi.lock`**. Unless you set `indicoMcp.pixiLockContent`, each pod start
+    runs `pixi install`, which resolves indico-mcp's dependencies from
+    conda-forge at that moment. Two pods, or one pod before and after a
+    restart, can end up with different dependency versions, and every pod
+    needs egress to conda-forge to start at all.
+
 For reproducible rollouts, generate a lock against the rendered `pixi.toml` and
 feed it back in:
 
@@ -229,7 +224,10 @@ helm upgrade indico-mcp ./charts/indico-mcp --reuse-values \
 When `indicoMcp.pixiLockContent` is set, the lock is mounted next to `pixi.toml`
 and pixi installs from it with `--locked`: a lock that no longer matches the
 rendered `pixi.toml` (say, after changing `indicoMcp.version`) fails the init
-container rather than being silently re-solved.
+container rather than being silently re-solved. Pods still download the locked
+packages from conda-forge at start, so they still need egress, but they all get
+the same versions. Regenerate the lock whenever you change `indicoMcp.version`
+or `indicoMcp.extraPixiDependencies`.
 
 ## Verifying and validating the chart
 
@@ -241,7 +239,7 @@ helm test indico-mcp -n mcp      # run the /healthz test hook against a live rel
 ```
 
 The `helm test` hook is a busybox pod that fetches `/healthz` through the
-Service. A NetworkPolicy that admits only the gateway, like the AF's above,
+Service. A NetworkPolicy that admits only the gateway, like the one above,
 blocks it, so the hook times out there; allow ingress from the test pod (it
 carries the release's labels) or check `/healthz` another way, e.g. with
 `kubectl port-forward`.

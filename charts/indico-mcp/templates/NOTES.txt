@@ -6,6 +6,13 @@ MCP endpoint path: /mcp
 
 Public URL: https://{{ .Values.ingress.host }}
   MCP endpoint: https://{{ .Values.ingress.host }}/mcp
+{{- if .Values.ingress.tls.enabled }}
+
+TLS uses the Secret {{ .Values.ingress.tls.secretName | default (printf "%s-tls" (include "indico-mcp.fullname" .)) }}. It must exist, or be created
+by an issuer annotation (e.g. cert-manager.io/cluster-issuer in
+ingress.annotations); otherwise the ingress controller serves its fallback
+certificate and clients fail the TLS handshake.
+{{- end }}
 {{- else }}
 
 No ingress configured. In-cluster MCP endpoint:
