@@ -960,7 +960,7 @@ async def test_paging_in_indicos_order_says_ties_can_move():
         return_value=export_result([raw_event(i, "E", 5) for i in range(3)])
     )
     respx.get(f"{BASE}/search/api/search").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200,
             json={
                 "pages": 1,

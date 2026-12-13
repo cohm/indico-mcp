@@ -552,7 +552,7 @@ class IndicoClient:
         self, resp: httpx2.Response, url: str, what: str
     ) -> IndicoError:
         """Return the error for a protected file that Indico answered with a page."""
-        # The first request's headers: httpx drops the token on a redirect to
+        # The first request's headers: httpx2 drops the token on a redirect to
         # another host, such as an SSO login page.
         first = resp.history[0] if resp.history else resp
         has_token = "Authorization" in first.request.headers

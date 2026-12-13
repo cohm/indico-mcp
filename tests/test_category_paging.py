@@ -9,9 +9,9 @@ import itertools
 import random
 from typing import Any
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from fastmcp import Client
 
 from indico_mcp import server
@@ -61,7 +61,7 @@ class FakeCategory:
         self.hidden = {str(h) for h in hidden}
         self.rng = random.Random(seed + 1000)
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
         offset = int(request.url.params.get("offset", 0))
         limit = int(request.url.params["limit"])
         ordered: list[dict[str, Any]] = []
@@ -73,7 +73,7 @@ class FakeCategory:
             ordered += run_events
         rows = ordered[offset : offset + limit]
         visible = [e for e in rows if e["id"] not in self.hidden]
-        return httpx.Response(200, json={"count": len(visible), "results": visible})
+        return httpx2.Response(200, json={"count": len(visible), "results": visible})
 
     def oracle(self) -> list[Row]:
         """Every visible contribution, in (start, event ID) order."""

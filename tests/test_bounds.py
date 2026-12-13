@@ -600,7 +600,7 @@ TIED_STARTS = [
 ]
 
 
-def tied_category(request: httpx.Request) -> httpx.Response:
+def tied_category(request: httpx2.Request) -> httpx2.Response:
     """Indico's category export: ordered by start time alone, so each request
     may return events that start together in another order."""
     offset = int(request.url.params.get("offset", 0))
