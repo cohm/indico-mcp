@@ -1,11 +1,13 @@
 """Every result is bounded, and paging reaches the rest (AF guide B1)."""
 
+import itertools
 import json
+import random
 from typing import Any
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -22,8 +24,8 @@ def mcp_env(monkeypatch, tmp_path):
     monkeypatch.setenv("INDICO_ROOMS_CACHE_DIR", str(tmp_path))
 
 
-def export(results: list[dict[str, Any]]) -> httpx.Response:
-    return httpx.Response(200, json={"count": len(results), "results": results})
+def export(results: list[dict[str, Any]]) -> httpx2.Response:
+    return httpx2.Response(200, json={"count": len(results), "results": results})
 
 
 def contribution(i: int) -> dict[str, Any]:
@@ -192,11 +194,11 @@ async def test_a_single_record_over_the_budget_is_an_error_with_a_way_past_it():
 # --- get_category_contributions counts contributions, not events --------------
 
 
-def category_events(request: httpx.Request) -> httpx.Response:
+def category_events(request: httpx2.Request) -> httpx2.Response:
     # 120 events with 3 contributions each, served in the requested batch.
     offset = int(request.url.params.get("offset", 0))
     limit = int(request.url.params["limit"])
-    events = [
+    events: list[dict[str, Any]] = [
         {
             "id": str(e),
             "title": f"Meeting {e}",
@@ -240,7 +242,7 @@ async def test_category_contributions_page_through_every_event():
 @respx.mock
 @pytest.mark.usefixtures("mcp_env")
 async def test_category_contributions_cap_the_events_read_per_call():
-    def endless(request: httpx.Request) -> httpx.Response:
+    def endless(request: httpx2.Request) -> httpx2.Response:
         offset = int(request.url.params.get("offset", 0))
         limit = int(request.url.params["limit"])
         # Events without contributions: nothing to collect, so only the cap stops it.
@@ -300,10 +302,10 @@ async def test_find_events_by_title_pages_with_offset():
 @respx.mock
 @pytest.mark.usefixtures("mcp_env")
 async def test_search_events_by_keyword_reports_total_and_pages_with_offset():
-    def search_page(request: httpx.Request) -> httpx.Response:
+    def search_page(request: httpx2.Request) -> httpx2.Response:
         page = int(request.url.params["page"])
         hits = [{"event_id": (page - 1) * 10 + i + 1} for i in range(10)]
-        return httpx.Response(200, json={"pages": 9, "total": 83, "results": hits})
+        return httpx2.Response(200, json={"pages": 9, "total": 83, "results": hits})
 
     search = respx.get(f"{BASE}/search/api/search").mock(side_effect=search_page)
     respx.get(url__regex=rf"{BASE}/export/event/[0-9-]+\.json").mock(
@@ -456,11 +458,11 @@ async def test_find_events_by_title_dated_window_says_how_to_continue():
 
 
 def search_api(total: int, hits_by_page: dict[int, list[Any]]):
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         page = int(request.url.params["page"])
         hits = [{"event_id": h} for h in hits_by_page.get(page, [])]
         pages = max(hits_by_page, default=0)
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"pages": pages, "total": total, "results": hits}
         )
 
@@ -468,7 +470,7 @@ def search_api(total: int, hits_by_page: dict[int, list[Any]]):
 
 
 def export_requested_events(drop: set[str] = frozenset()):  # type: ignore[assignment]
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         ids = request.url.path.split("/")[-1].removesuffix(".json").split("-")
         return export([{"id": i, "title": "E"} for i in ids if i not in drop])
 
@@ -528,15 +530,25 @@ async def test_keyword_search_continues_after_hits_the_export_dropped():
 @respx.mock
 @pytest.mark.usefixtures("mcp_env")
 async def test_category_of_exactly_the_events_read_is_not_reported_incomplete():
-    n_events = server._CATEGORY_EVENT_BATCH * server._MAX_CATEGORY_EVENT_BATCHES
+    # Each full batch holds back its last event, which may tie with the next
+    # batch's first, so the batches cover one event fewer each.
+    n_events = (server._CATEGORY_EVENT_BATCH - 1) * server._MAX_CATEGORY_EVENT_BATCHES
 
-    def events(request: httpx.Request) -> httpx.Response:
+    def events(request: httpx2.Request) -> httpx2.Response:
         offset = int(request.url.params.get("offset", 0))
         limit = int(request.url.params["limit"])
         return export(
             [
                 # One contribution in the first event, so the scan has something to show.
-                {"id": str(e), "contributions": [{"id": "1"}] if e == 0 else []}
+                {
+                    "id": str(e),
+                    "startDate": {
+                        "date": "2024-07-17",
+                        "time": f"{e:05d}",
+                        "tz": "UTC",
+                    },
+                    "contributions": [{"id": "1"}] if e == 0 else [],
+                }
                 for e in range(offset, min(offset + limit, n_events))
             ]
         )
@@ -551,7 +563,7 @@ async def test_category_of_exactly_the_events_read_is_not_reported_incomplete():
 @respx.mock
 @pytest.mark.usefixtures("mcp_env")
 async def test_category_scan_skips_an_event_repeated_across_batches():
-    def events(request: httpx.Request) -> httpx.Response:
+    def events(request: httpx2.Request) -> httpx2.Response:
         offset = int(request.url.params.get("offset", 0))
         limit = int(request.url.params["limit"])
         # Equal start times can reorder events between requests: event 49 comes
@@ -573,6 +585,69 @@ async def test_category_scan_skips_an_event_repeated_across_batches():
     )
     ids = [c["event_id"] for c in items]
     assert len(ids) == len(set(ids))
+
+
+# Start times of a category's 12 events. Batches of 4 cut the run of events 3-6
+# and the run of events 7-9, which start together.
+TIED_STARTS = [
+    "09:00",
+    "10:00",
+    "11:00",
+    *["12:00"] * 4,
+    *["13:00"] * 3,
+    "14:00",
+    "15:00",
+]
+
+
+def tied_category(request: httpx2.Request) -> httpx2.Response:
+    """Indico's category export: ordered by start time alone, so each request
+    may return events that start together in another order."""
+    offset = int(request.url.params.get("offset", 0))
+    limit = int(request.url.params["limit"])
+    events: list[dict[str, Any]] = [
+        {
+            "id": str(e),
+            "startDate": {"date": "2024-07-17", "time": t, "tz": "UTC"},
+            "contributions": [{"id": "1", "title": f"Talk in {e}"}],
+        }
+        for e, t in enumerate(TIED_STARTS)
+    ]
+    # Seeded per request, so the tie order differs between requests yet the
+    # test is deterministic.
+    rng = random.Random(offset)
+    ordered: list[dict[str, Any]] = []
+    for _, run in itertools.groupby(events, key=lambda e: e["startDate"]["time"]):
+        run_events = list(run)
+        rng.shuffle(run_events)
+        ordered += run_events
+    return export(ordered[offset : offset + limit])
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_category_events_tied_across_a_batch_boundary_come_once(monkeypatch):
+    monkeypatch.setattr(server, "_CATEGORY_EVENT_BATCH", 4)
+    respx.get(f"{BASE}/export/categ/5.json").mock(side_effect=tied_category)
+
+    result = await call("get_category_contributions", {"category_id": 5, "limit": 200})
+
+    ids = [c["event_id"] for c in result.structured_content["items"]]
+    # Every event exactly once, ties in event ID order.
+    assert ids == list(range(len(TIED_STARTS)))
+
+
+@respx.mock
+@pytest.mark.usefixtures("mcp_env")
+async def test_category_contribution_pages_keep_one_order_across_calls(monkeypatch):
+    monkeypatch.setattr(server, "_CATEGORY_EVENT_BATCH", 4)
+    respx.get(f"{BASE}/export/categ/5.json").mock(side_effect=tied_category)
+
+    items = await page_through(
+        "get_category_contributions", {"category_id": 5, "limit": 2}
+    )
+
+    assert [c["event_id"] for c in items] == list(range(len(TIED_STARTS)))
 
 
 @respx.mock

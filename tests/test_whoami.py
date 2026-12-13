@@ -3,9 +3,9 @@
 import json
 from typing import Any
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from fastmcp import Client
 
 from indico_mcp import server
@@ -45,14 +45,14 @@ async def _whoami() -> dict[str, Any]:
     return structured
 
 
-def _probe_ok() -> httpx.Response:
-    return httpx.Response(200, json={"count": 0, "results": []})
+def _probe_ok() -> httpx2.Response:
+    return httpx2.Response(200, json={"count": 0, "results": []})
 
 
 @respx.mock
 @pytest.mark.usefixtures("with_token")
 async def test_whoami_names_the_tokens_owner_and_its_source():
-    respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    respx.get(USER_URL).mock(return_value=httpx2.Response(200, json=USER))
     probe = respx.get(PROBE_URL).mock(return_value=_probe_ok())
     assert await _whoami() == {
         "instance": "default",
@@ -72,7 +72,7 @@ async def test_whoami_names_the_tokens_owner_and_its_source():
 @pytest.mark.usefixtures("without_token")
 async def test_whoami_without_a_token_says_only_public_content_is_visible():
     respx.get(USER_URL).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, content=b"null", headers={"content-type": "application/json"}
         )
     )
@@ -91,27 +91,27 @@ async def test_whoami_without_a_token_says_only_public_content_is_visible():
     ("probe", "status", "hint"),
     [
         (
-            httpx.Response(400, json={"error": "invalid_token"}),
+            httpx2.Response(400, json={"error": "invalid_token"}),
             "token_rejected",
             "INDICO_TOKEN",
         ),
         (
-            httpx.Response(400, json={"error": "insufficient_scope"}),
+            httpx2.Response(400, json={"error": "insufficient_scope"}),
             "insufficient_scope",
             "Classic API",
         ),
-        (httpx.Response(503), "unavailable", "retry"),
-        (httpx.ConnectError("down"), "unavailable", "retry"),
-        (httpx.Response(429), "unavailable", "Wait"),
+        (httpx2.Response(503), "unavailable", "retry"),
+        (httpx2.ConnectError("down"), "unavailable", "retry"),
+        (httpx2.Response(429), "unavailable", "Wait"),
         # A refusal or Indico's own error is not transient: no retry advice.
-        (httpx.Response(403), "forbidden", "HTTP 403"),
-        (httpx.Response(404), "error", "HTTP 404"),
-        (httpx.Response(500), "error", "HTTP 500"),
+        (httpx2.Response(403), "forbidden", "HTTP 403"),
+        (httpx2.Response(404), "error", "HTTP 404"),
+        (httpx2.Response(500), "error", "HTTP 500"),
     ],
     ids=["rejected", "scope", "5xx", "network", "429", "403", "404", "500"],
 )
 async def test_whoami_reports_the_export_probe_without_failing(probe, status, hint):
-    respx.get(USER_URL).mock(return_value=httpx.Response(401))
+    respx.get(USER_URL).mock(return_value=httpx2.Response(401))
     respx.get(PROBE_URL).mock(side_effect=[probe, probe])
     result = await _whoami()
     assert result["export_api"] == status
@@ -123,7 +123,7 @@ async def test_whoami_reports_the_export_probe_without_failing(probe, status, hi
 async def test_whoami_with_a_token_that_cannot_read_the_user_still_probes():
     # A Classic API token lacks read:user, so /api/user/ refuses it while the
     # export API, which every read uses, accepts it.
-    respx.get(USER_URL).mock(return_value=httpx.Response(403))
+    respx.get(USER_URL).mock(return_value=httpx2.Response(403))
     respx.get(PROBE_URL).mock(return_value=_probe_ok())
     result = await _whoami()
     assert result["token_source"] == "environment"
@@ -145,7 +145,7 @@ async def test_whoami_is_a_read_only_diagnostic():
 @pytest.mark.usefixtures("with_token")
 @pytest.mark.parametrize("status", [403, 404, 500])
 async def test_whoami_does_not_call_a_lasting_failure_transient(status):
-    respx.get(USER_URL).mock(return_value=httpx.Response(401))
-    respx.get(PROBE_URL).mock(return_value=httpx.Response(status))
+    respx.get(USER_URL).mock(return_value=httpx2.Response(401))
+    respx.get(PROBE_URL).mock(return_value=httpx2.Response(status))
     result = await _whoami()
     assert "transient" not in result["next_step"]

@@ -1,8 +1,8 @@
 import asyncio
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from fastmcp import Client as MCPClient
 from icalendar import Calendar, Event
 
@@ -97,7 +97,7 @@ async def test_description_survives_calendar_network_error(zoom_client):
     zoom_client.get("/export/event/1.json").respond(
         json={"results": [{**EVENT, "description": "https://zoom.us/j/1"}]}
     )
-    zoom_client.get(CALENDAR).mock(side_effect=httpx.ReadTimeout)
+    zoom_client.get(CALENDAR).mock(side_effect=httpx2.ReadTimeout)
     result = await server.get_event_zoom_info(1)
     assert result.calendar_export_status == "upstream_unavailable"
     assert result.zoom_links == ["https://zoom.us/j/1"]
@@ -170,7 +170,7 @@ async def test_lookup_deadline_includes_calendar(monkeypatch):
 async def test_source_requests_use_only_the_current_callers_calendar_token():
     base = "https://indico.example"
     calendar = respx.get(f"{base}{CALENDAR}").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, headers={"Content-Type": "text/calendar"}, content=make_calendar(UID)
         )
     )
@@ -188,7 +188,7 @@ async def test_source_requests_use_only_the_current_callers_calendar_token():
                 == f"Bearer {token}"
             )
         calendar.mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200, headers={"Content-Type": "text/html"}, text="login"
             )
         )

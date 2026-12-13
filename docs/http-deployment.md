@@ -178,10 +178,10 @@ fault).
 ```
 
 No line carries a token, a tool's arguments or its result. The libraries that
-would log them are held back whatever the root level: `httpx`, `httpcore` and
-`httpx2` log every request URL, query string included, at `info`, so they are
-kept at `warning`; the MCP SDK (`mcp`) and `fastmcp` dump tool arguments at
-`debug`, so they are kept at `info`.
+would log them are held back whatever the root level: `httpx2`, `httpcore2`,
+`httpx` and `httpcore` log every request URL, query string included, at `info`,
+so they are kept at `warning`; the MCP SDK (`mcp`) and `fastmcp` dump tool
+arguments at `debug`, so they are kept at `info`.
 
 Over stdio nothing is logged to stdout, because stdout carries the MCP protocol.
 
