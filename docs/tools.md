@@ -677,8 +677,11 @@ share a machine.
 | `save_to`      | string | temp directory | Local file path               |
 | `instance`     | string | default        |                               |
 
-Files over 100 MB are refused with `[too_large]`. Output: `path`, `filename`,
-`content_type`, `size_bytes`.
+Files over 100 MB are refused with `[too_large]`. Without `save_to`, the file is
+named after `filename` made valid on Windows too (forbidden characters become
+`_`, a device name like `CON` gets a leading `_`), so `path` may differ from it.
+A `save_to` that cannot be written is refused with `[invalid_argument]`. Output:
+`path`, `filename`, `content_type`, `size_bytes`.
 
 ```json
 // download_attachment(download_url="https://indico.cern.ch/event/1625514/contributions/7182145/attachments/3317691/5939049/rruiz_COMETA_GaugePol.pdf", save_to="/tmp/talk.pdf")

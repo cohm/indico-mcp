@@ -49,6 +49,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
@@ -56,7 +57,7 @@ from datetime import date as date_
 from datetime import datetime as datetime_
 from datetime import time as time_
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import uvicorn
@@ -509,6 +510,35 @@ def _rooms_cache_path(instance_name: str) -> Path:
     cache_dir = Path(os.getenv("INDICO_ROOMS_CACHE_DIR", Path.home() / ".indico_mcp"))
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir / f"{instance_name}_rooms.json"
+
+
+# Names Windows reserves for devices, with or without an extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+# Characters Windows forbids in a file name, control characters included.
+_WINDOWS_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _local_file_name(name: str) -> str:
+    """Return ``name`` as a file name that is valid on Windows as well as POSIX.
+
+    Attachment names come from Indico's Content-Disposition header, so they may
+    hold characters or device names Windows refuses. The same rules apply on
+    every platform, so a download lands under the same name everywhere.
+    """
+    # PureWindowsPath splits on both separators and drops a drive like "C:".
+    name = PureWindowsPath(name).name
+    name = _WINDOWS_FORBIDDEN.sub("_", name)
+    # Windows silently drops trailing dots and spaces.
+    name = name.rstrip(". ")
+    if not name:
+        return "download"
+    if name.split(".", 1)[0].upper() in _WINDOWS_DEVICE_NAMES:
+        name = "_" + name
+    return name
 
 
 def _local_today() -> date_:
@@ -1942,25 +1972,32 @@ async def download_attachment(
 
     if save_to:
         dest = Path(save_to)
-        dest.parent.mkdir(parents=True, exist_ok=True)
     else:
         tmp_dir = Path(tempfile.gettempdir()) / "indico-mcp-downloads"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        # result.filename is already sanitised to a basename in the client layer,
-        # but use Path().name as a belt-and-suspenders guard.
-        safe_name = Path(result.filename).name or "download"
-        dest = tmp_dir / safe_name
+        # result.filename is already reduced to a basename in the client layer;
+        # this also makes it a name Windows accepts.
+        dest = tmp_dir / _local_file_name(result.filename)
 
-    # Avoid overwriting: append a suffix if needed
-    if dest.exists():
-        stem = dest.stem
-        suffix = dest.suffix
-        counter = 1
-        while dest.exists():
-            dest = dest.with_name(f"{stem}_{counter}{suffix}")
-            counter += 1
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
 
-    dest.write_bytes(result.content)
+        # Avoid overwriting: append a suffix if needed
+        if dest.exists():
+            stem = dest.stem
+            suffix = dest.suffix
+            counter = 1
+            while dest.exists():
+                dest = dest.with_name(f"{stem}_{counter}{suffix}")
+                counter += 1
+
+        dest.write_bytes(result.content)
+    except OSError as e:
+        # A bad save_to, a full disk, or a path over Windows' length limit.
+        msg = (
+            f"Could not write {dest}: {e.strerror or e}. Pass a different "
+            "save_to, such as a short path in a writable directory."
+        )
+        raise IndicoToolError(msg, category="invalid_argument") from e
 
     return DownloadedFile(
         path=str(dest),

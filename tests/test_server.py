@@ -1,4 +1,5 @@
 import re
+import tempfile
 from datetime import date
 from typing import Any
 
@@ -941,3 +942,74 @@ async def test_no_text_names_a_classic_api_read_and_write_scope(monkeypatch):
     booking = tools["book_room"].description or ""
     assert "write:legacy_api" in booking
     assert "read:legacy_api" in booking
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("slides.pdf", "slides.pdf"),
+        # Windows path separators and drive prefixes are stripped like POSIX ones.
+        ("..\\..\\evil.sh", "evil.sh"),
+        ("C:evil.sh", "evil.sh"),
+        # Characters Windows forbids in a file name.
+        ('a<b>c:d"e|f?g*.pdf', "a_b_c_d_e_f_g_.pdf"),
+        ("tab\there.pdf", "tab_here.pdf"),
+        # Windows drops trailing dots and spaces, so two names would collide.
+        ("notes. ", "notes"),
+        # Reserved device names, with or without an extension, in any case.
+        ("CON", "_CON"),
+        ("nul.txt", "_nul.txt"),
+        ("Com1.tar.gz", "_Com1.tar.gz"),
+        ("console.pdf", "console.pdf"),
+        ("", "download"),
+        ("..", "download"),
+        ("...", "download"),
+    ],
+)
+def test_local_file_name_is_valid_on_every_platform(name, expected):
+    assert server._local_file_name(name) == expected
+
+
+@respx.mock
+async def test_download_attachment_saves_under_a_windows_safe_name(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    url = "https://indico.example/event/1/attachments/2/3/f"
+    respx.get(url).mock(
+        return_value=httpx.Response(
+            200,
+            content=b"x",
+            headers={"content-disposition": 'attachment; filename="Q&A: v2?.pdf"'},
+        )
+    )
+    async with Client(server.app) as c:
+        result = await c.call_tool("download_attachment", {"download_url": url})
+
+    saved = tmp_path / "indico-mcp-downloads" / "Q&A_ v2_.pdf"
+    assert result.structured_content["path"] == str(saved)
+    # The caller still sees the name Indico gave the file.
+    assert result.structured_content["filename"] == "Q&A: v2?.pdf"
+    assert saved.read_bytes() == b"x"
+
+
+@respx.mock
+async def test_download_attachment_reports_an_unwritable_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
+    url = "https://indico.example/event/1/attachments/2/3/f.pdf"
+    respx.get(url).mock(return_value=httpx.Response(200, content=b"x"))
+    blocker = tmp_path / "file"
+    blocker.write_bytes(b"")
+    async with Client(server.app) as c:
+        result = await c.call_tool(
+            "download_attachment",
+            {"download_url": url, "save_to": str(blocker / "f.pdf")},
+            raise_on_error=False,
+        )
+
+    assert result.is_error
+    text = result.content[0].text
+    assert text.startswith("[invalid_argument] ")
+    assert str(blocker / "f.pdf") in text
+    assert "save_to" in text
