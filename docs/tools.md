@@ -468,11 +468,10 @@ optionally the configured `instance`.
 **Modes:** `stdio`, `stdio --read-only`, `http`, `http --read-only`
 
 The tool reads the event description, the caller's calendar export for that
-event and the public videoconference page. The page is fetched anonymously,
-so it cannot supply members-only passcodes. The three requests share one
-`INDICO_REQUEST_TIMEOUT` budget. The calendar and page are each limited to
-512 KiB.
-Calendar details are included only for a matching event URL. The unscoped
+event and the public videoconference page. The page is fetched anonymously, so
+it cannot supply members-only passcodes. The three requests share one
+`INDICO_REQUEST_TIMEOUT` budget. The calendar and page are each limited to 512
+KiB. Calendar details are included only for a matching event URL. The unscoped
 `zoom_links` and `passcodes` can refer to different rooms. Entries in
 `public_videoconferences` carry their displayed association when recognized.
 `calendar_export_status` and `public_page_status` report source errors such as
