@@ -980,7 +980,7 @@ async def test_download_attachment_saves_under_a_windows_safe_name(
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     url = "https://indico.example/event/1/attachments/2/3/f"
     respx.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200,
             content=b"x",
             headers={"content-disposition": 'attachment; filename="Q&A: v2?.pdf"'},
@@ -1000,7 +1000,7 @@ async def test_download_attachment_saves_under_a_windows_safe_name(
 async def test_download_attachment_reports_an_unwritable_path(monkeypatch, tmp_path):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     url = "https://indico.example/event/1/attachments/2/3/f.pdf"
-    respx.get(url).mock(return_value=httpx.Response(200, content=b"x"))
+    respx.get(url).mock(return_value=httpx2.Response(200, content=b"x"))
     blocker = tmp_path / "file"
     blocker.write_bytes(b"")
     async with Client(server.app) as c:
@@ -1021,7 +1021,7 @@ async def test_download_attachment_reports_an_unwritable_path(monkeypatch, tmp_p
 async def test_download_attachment_never_overwrites(monkeypatch, tmp_path):
     monkeypatch.setenv("INDICO_BASE_URL", "https://indico.example")
     url = "https://indico.example/event/1/attachments/2/3/f.pdf"
-    respx.get(url).mock(return_value=httpx.Response(200, content=b"new"))
+    respx.get(url).mock(return_value=httpx2.Response(200, content=b"new"))
     target = tmp_path / "f.pdf"
     target.write_bytes(b"old")
     (tmp_path / "f_1.pdf").write_bytes(b"older")
