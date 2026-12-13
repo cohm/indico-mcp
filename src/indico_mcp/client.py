@@ -259,7 +259,6 @@ class IndicoClient:
         self._credential_hint = credential_hint or default_credential_hint(
             instance.base_url
         )
-        self._base_host = urlparse(instance.base_url).netloc
         self._base_origin = _origin(instance.base_url)
         self._token_provider = token_provider or (lambda: instance.token)
         # The client is shared by every caller in HTTP mode, and so would be
@@ -606,7 +605,6 @@ class IndicoClient:
         # requires an API key refuses an anonymous export even for a public file.
         headers = self._auth_headers()
         export_url = self._attachment_export_url(parsed.path) if headers else None
-        scope = "read:legacy_api" if export_url else None
         # request_timeout bounds the request and the whole body, as for _read,
         # and one budget covers the export and any display fallback together;
         # a download is never retried.
@@ -619,11 +617,15 @@ class IndicoClient:
                         self._check_final_host(resp, url)
                         if resp.status_code != _EXPORT_FALLBACK_STATUS:
                             return await self._finish_download(
-                                resp, url, max_size, scope
+                                resp, url, max_size, "read:legacy_api"
                             )
+                # The display URL checks the token's read:everything scope, never
+                # read:legacy_api.
                 async with self._http.stream("GET", url, headers=headers) as resp:
                     self._check_final_host(resp, url)
-                    return await self._finish_download(resp, url, max_size, scope)
+                    return await self._finish_download(
+                        resp, url, max_size, "read:everything"
+                    )
         except httpx.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
         except TimeoutError:
