@@ -134,6 +134,8 @@ outputs changed shape in #20, #21 and #22.
   browser.
 - Download URLs must match the configured instance's scheme as well as its host
   and port.
+- A refused download names the scope the refusing URL checks: `read:legacy_api`
+  for the export, `read:everything` for an attachment's display URL.
 
 ### Other changes to tool results
 
