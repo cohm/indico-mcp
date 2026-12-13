@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 import respx
@@ -6,6 +8,7 @@ from icalendar import Calendar, Event
 from indico_mcp import server
 from indico_mcp.client import IndicoClient, IndicoError
 from indico_mcp.config import InstanceConfig
+from indico_mcp.errors import IndicoToolError
 from indico_mcp.zoom import calendar_passcodes, public_zoom_meetings, zoom_links
 
 
@@ -57,111 +60,86 @@ def test_public_page_retains_scope_and_only_visible_passcodes():
     assert "passcode" not in meetings[1]
 
 
-@pytest.mark.asyncio
-async def test_calendar_tool_matches_only_requested_event_and_requests_utc(monkeypatch):
-    class Client:
-        async def export(self, resource, **params):
-            assert resource == "event/1"
-            assert params["tz"] == "UTC"
-            return {
-                "results": [
-                    {
-                        "id": "1",
-                        "url": "https://indico.example/event/1/",
-                        "categoryId": 10,
-                        "timezone": "Europe/Zurich",
-                        "startDate": {
-                            "date": "2026-10-25",
-                            "time": "01:30:00",
-                            "tz": "UTC",
-                        },
-                        "endDate": {
-                            "date": "2026-10-25",
-                            "time": "02:30:00",
-                            "tz": "UTC",
-                        },
-                    }
-                ]
-            }
+def test_links_preserve_first_occurrence_order():
+    links = [f"https://zoom.us/j/{n}" for n in range(1000)]
+    assert zoom_links(" ".join(links + links)) == links
 
-        async def category_calendar(self, category_id, **params):
-            assert category_id == 10
-            assert params["limit"] == 1000
+
+@pytest.fixture
+async def zoom_client(monkeypatch):
+    client = IndicoClient(InstanceConfig("test", "https://indico.example", "synthetic"))
+    monkeypatch.setattr(server, "_client", lambda _instance: client)
+    with respx.mock(base_url="https://indico.example") as mock:
+        mock.get("/export/event/1.json").respond(
+            json={"results": [{"url": "https://indico.example/event/1/"}]}
+        )
+        try:
+            yield mock
+        finally:
+            await client.aclose()
+
+
+async def test_event_calendar_and_anonymous_page(zoom_client):
+    calendar = zoom_client.get("/export/event/1.ics").respond(
+        content=make_calendar(), headers={"Content-Type": "text/calendar"}
+    )
+    zoom_client.get("/event/1/videoconference/").respond(403)
+    result = await server.get_event_zoom_info(1)
+    assert calendar.call_count == 1
+    assert result.calendar_export_status == "matched"
+    assert result.zoom_links == ["https://example.zoom.us/j/123?pwd=synthetic"]
+    assert result.passcodes == ["example"]
+    assert result.public_page_status == "auth_required"
+
+
+@pytest.mark.parametrize(
+    ("code", "body", "status"),
+    [
+        (200, make_calendar(include_event=False), "event_not_uniquely_found"),
+        (200, b"invalid", "invalid_calendar"),
+        (200, b"x" * (512 * 1024 + 1), "too_large"),
+        (401, b"", "token_rejected"),
+        (503, b"", "upstream_unavailable"),
+        (500, b"", "upstream_error"),
+    ],
+)
+async def test_source_failures_are_distinct(zoom_client, code, body, status):
+    zoom_client.get("/export/event/1.ics").respond(
+        code, content=body, headers={"Content-Type": "text/calendar"}
+    )
+    zoom_client.get("/event/1/videoconference/").respond(
+        text="x" * (512 * 1024 + 1), headers={"Content-Type": "text/html"}
+    )
+    result = await server.get_event_zoom_info(1)
+    assert result.zoom_links == []
+    assert result.passcodes == []
+    assert result.calendar_export_status == status
+    assert result.public_page_status == "too_large"
+
+
+async def test_lookup_deadline_includes_public_page(monkeypatch):
+    class Client:
+        request_timeout = 0.05
+
+        async def export(self, _resource, **_params):
+            return {"results": [{"url": "https://indico.example/event/1/"}]}
+
+        async def event_calendar(self, _event_id):
             return make_calendar()
 
         async def public_videoconference_page(self, _event_id):
-            msg = "unavailable"
-            raise IndicoError(msg)
+            await asyncio.sleep(1)
+            return ""
 
     monkeypatch.setattr(server, "_client", lambda _instance: Client())
-    result = (await server.get_event_zoom_info(1)).model_dump(exclude_none=True)
-    assert result["calendar_export_status"] == "matched"
-    assert result["zoom_links"] == ["https://example.zoom.us/j/123?pwd=synthetic"]
-    assert result["passcodes"] == ["example"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "denied"])
-async def test_unavailable_calendar_does_not_leak_other_events(monkeypatch, failure):
-    class Client:
-        async def export(self, _resource, **_params):
-            return {
-                "results": [
-                    {
-                        "url": "https://indico.example/event/1/",
-                        "categoryId": 10,
-                        "startDate": {"date": "2026-01-01"},
-                        "endDate": {"date": "2026-01-01"},
-                    }
-                ]
-            }
-
-        async def category_calendar(self, _category_id, **_params):
-            if failure == "denied":
-                raise IndicoError(failure, 403)
-            return make_calendar(include_event=False)
-
-        async def public_videoconference_page(self, _event_id):
-            return "<html>login</html>"
-
-    monkeypatch.setattr(server, "_client", lambda _instance: Client())
-    result = (await server.get_event_zoom_info(1)).model_dump(exclude_none=True)
-    assert result["zoom_links"] == []
-    assert result["passcodes"] == []
-    assert result["calendar_export_status"] == (
-        "unavailable" if failure == "denied" else "not_found_within_scan_limit"
-    )
-
-
-@pytest.mark.asyncio
-async def test_calendar_scan_finds_match_after_first_page(monkeypatch):
-    class Client:
-        async def export(self, _resource, **_params):
-            return {
-                "results": [
-                    {
-                        "url": "https://indico.example/event/1/",
-                        "categoryId": 10,
-                        "startDate": {"date": "2026-01-01"},
-                        "endDate": {"date": "2026-01-01"},
-                    }
-                ]
-            }
-
-        async def category_calendar(self, _category_id, **params):
-            return make_calendar(include_event=params["offset"] == 1000)
-
-        async def public_videoconference_page(self, _event_id):
-            return "<html></html>"
-
-    monkeypatch.setattr(server, "_client", lambda _instance: Client())
-    assert (await server.get_event_zoom_info(1)).calendar_export_status == "matched"
+    with pytest.raises(IndicoToolError, match="upstream_unavailable"):
+        await server.get_event_zoom_info(1)
 
 
 @respx.mock
 async def test_source_requests_use_only_the_current_callers_calendar_token():
     base = "https://indico.example"
-    calendar = respx.get(f"{base}/export/categ/10.ics").mock(
+    calendar = respx.get(f"{base}/export/event/1.ics").mock(
         return_value=httpx.Response(
             200, headers={"Content-Type": "text/calendar"}, content=make_calendar()
         )
@@ -177,7 +155,7 @@ async def test_source_requests_use_only_the_current_callers_calendar_token():
     )
     try:
         for token in ("first-synthetic-token", "second-synthetic-token"):
-            assert await client.category_calendar(10) == make_calendar()
+            assert await client.event_calendar(1) == make_calendar()
             assert (
                 calendar.calls.last.request.headers["Authorization"]
                 == f"Bearer {token}"
@@ -191,6 +169,6 @@ async def test_source_requests_use_only_the_current_callers_calendar_token():
             )
         )
         with pytest.raises(IndicoError):
-            await client.category_calendar(10)
+            await client.event_calendar(1)
     finally:
         await client.aclose()

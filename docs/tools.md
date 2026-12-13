@@ -270,7 +270,9 @@ Items: `id`, `title`, `sampled_event_count`. No paging.
 
 Returns a category's title, parent ID and direct subcategories, from Indico's
 `/category/<id>/info` web endpoint, falling back to the export API where that
-endpoint answers 405.
+endpoint answers 405, or 403 `insufficient_scope` (a token without the
+`read:everything` scope, such as a Classic API token). Any other 403 is reported
+as a refusal.
 
 **Access:** read-only
 
@@ -282,7 +284,18 @@ endpoint answers 405.
 | `instance`    | string  | default |               |
 
 Output: `id`, `title`, `parent_id` (absent for the root), `subcategories` (each
-`id` and `title`), `event_count`, and a `note` when part of this is unavailable.
+`id` and `title`), and a `note` when part of this is unavailable. The export
+fallback gives only `event_count`, the events the token can see, including those
+in subcategories, among the first 100 events by ID. A second read of 100 events
+past those checks for more: when it finds visible ones,
+`event_count_is_lower_bound` is `true`. Indico applies these read limits before
+it leaves out the events the token cannot see, so with the flag unset the count
+misses visible events only in a category of more than 200 events whose second
+hundred are all restricted. If the second read fails, the count is still
+returned, without the flag, and the note says the check could not be made. The
+export answers a missing category, one the token cannot read and an empty one
+alike, so an `event_count` of 0 comes with a note saying the category may not
+exist or may be protected.
 
 ```json
 // list_category_info(category_id=18452)
@@ -398,7 +411,8 @@ fields.
 Full-text search for events. Uses Indico's search API (`/search/api/search`)
 when it is available to the token, and otherwise falls back to the export API's
 title search, which is also what happens when the token lacks the
-`read:everything` scope the search API needs.
+`read:everything` scope the search API needs. The fallback returns the same
+records as `find_events_by_title`, most recent first.
 
 **Access:** read-only
 
@@ -453,13 +467,17 @@ optionally the configured `instance`.
 
 **Modes:** `stdio`, `stdio --read-only`, `http`, `http --read-only`
 
-The tool reads the event description, up to five 1,000-event pages of the
-caller's category calendar, and the anonymous public videoconference page.
+The tool reads the event description, the caller's calendar export for that
+event and the public videoconference page. The page is fetched anonymously,
+so it cannot supply members-only passcodes. The three requests share one
+`INDICO_REQUEST_TIMEOUT` budget. The calendar and page are each limited to
+512 KiB.
 Calendar details are included only for a matching event URL. The unscoped
 `zoom_links` and `passcodes` can refer to different rooms. Entries in
 `public_videoconferences` carry their displayed association when recognized.
-`calendar_export_status` and `public_page_status` report missing or unavailable
-sources. Share join details only as requested.
+`calendar_export_status` and `public_page_status` report source errors such as
+`token_rejected`, `upstream_unavailable` or `too_large`. A malformed calendar
+reports `invalid_calendar`. Share join details only as requested.
 
 ---
 

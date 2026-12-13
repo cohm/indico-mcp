@@ -248,3 +248,12 @@ async def test_the_client_closes_with_the_verifier():
 async def test_a_check_outside_the_verifiers_lifetime_fails_loudly():
     with pytest.raises(RuntimeError, match="not open"):
         await IndicoTokenVerifier(BASE).verify_token("a")
+
+
+@respx.mock
+async def test_a_non_ascii_token_is_rejected_without_asking_indico(verifier):
+    # An HTTP header carries latin-1 at most, and an Indico token is ASCII:
+    # httpx could not even encode such a token for the check.
+    route = respx.get(USER_URL).mock(return_value=httpx.Response(200, json=USER))
+    assert await verifier.verify_token("tökén") is None
+    assert not route.called

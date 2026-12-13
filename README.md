@@ -50,13 +50,28 @@ and
 
 ## Installation
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.11+. Install it from PyPI:
 
 ```bash
-git clone https://github.com/cohm/indico-mcp.git
-cd indico-mcp
-uv sync
+pip install indico-mcp
 ```
+
+or run it without installing, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx indico-mcp
+```
+
+Before the first PyPI release, install from GitHub instead:
+
+```bash
+pip install git+https://github.com/cohm/indico-mcp
+uvx --from git+https://github.com/cohm/indico-mcp indico-mcp
+```
+
+To work on the code itself, see
+[Contributing](https://indico-mcp.readthedocs.io/en/latest/contributing/):
+development uses pixi only.
 
 <!-- --8<-- [end:installation] -->
 
@@ -64,9 +79,11 @@ uv sync
 
 ## Quick start
 
-Point the server at your Indico instance in a `.env` file in the project
-directory (copy `.env.example`), or in the `env` block of your MCP client
-configuration:
+Point the server at your Indico instance with environment variables, for example
+in the `env` block of your MCP client configuration, or in a `.env` file (copy
+`.env.example`) in the directory the server is started from. Only that
+directory's `.env` is read, and variables already in the environment win over
+it:
 
 ```bash
 INDICO_BASE_URL=https://indico.cern.ch
@@ -83,7 +100,7 @@ write access and room booking are covered in
 Add it to Claude Code:
 
 ```bash
-claude mcp add indico -- uv run --directory /path/to/indico-mcp indico-mcp
+claude mcp add indico -- uvx indico-mcp
 ```
 
 or to any MCP client's configuration (`~/.claude.json`, Claude Desktop settings,
@@ -93,8 +110,8 @@ or to any MCP client's configuration (`~/.claude.json`, Claude Desktop settings,
 {
   "mcpServers": {
     "indico": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/indico-mcp", "indico-mcp"],
+      "command": "uvx",
+      "args": ["indico-mcp"],
       "env": {
         "INDICO_BASE_URL": "https://indico.cern.ch",
         "INDICO_TOKEN": "indp_xxx"
@@ -110,7 +127,7 @@ Then ask your agent to run `whoami` to check the token, and try something like
 To serve many users over the network instead, each with their own Indico token:
 
 ```bash
-INDICO_BASE_URL=https://indico.cern.ch uv run indico-mcp --transport http --host 0.0.0.0 --port 8000 --read-only
+INDICO_BASE_URL=https://indico.cern.ch indico-mcp --transport http --host 0.0.0.0 --port 8000 --read-only
 ```
 
 See
@@ -154,6 +171,7 @@ Everyone who contributes is credited here, following the
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/cohm"><img src="https://avatars.githubusercontent.com/u/7143813?v=4&size=80" width="80px" height="80px" alt="Christian Ohm"/><br /><sub><b>Christian Ohm</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=cohm" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=cohm" title="Documentation">📖</a> <a href="#maintenance-cohm" title="Maintenance">🚧</a> <a href="https://github.com/cohm/indico-mcp/pulls?q=is%3Apr+reviewed-by%3Acohm" title="Reviewed Pull Requests">👀</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/The-Ludwig"><img src="https://avatars.githubusercontent.com/u/31670556?v=4&size=80" width="80px" height="80px" alt="Ludwig Neste"/><br /><sub><b>Ludwig Neste</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=The-Ludwig" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=The-Ludwig" title="Documentation">📖</a></td>
       <td align="center" valign="top" width="14.28%"><a href="http://gordonwatts.wordpress.com"><img src="https://avatars.githubusercontent.com/u/1778366?v=4&size=80" width="80px" height="80px" alt="Gordon Watts"/><br /><sub><b>Gordon Watts</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Documentation">📖</a> <a href="https://github.com/cohm/indico-mcp/commits?author=gordonwatts" title="Tests">⚠️</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://giordonstark.com/"><img src="https://avatars.githubusercontent.com/u/761483?v=4&size=80" width="80px" height="80px" alt="Giordon Stark"/><br /><sub><b>Giordon Stark</b></sub></a><br /><a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Code">💻</a> <a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Documentation">📖</a> <a href="https://github.com/cohm/indico-mcp/commits?author=kratsg" title="Tests">⚠️</a> <a href="#infra-kratsg" title="Infrastructure (Hosting, Build-Tools, etc)">🚇</a> <a href="#maintenance-kratsg" title="Maintenance">🚧</a> <a href="https://github.com/cohm/indico-mcp/pulls?q=is%3Apr+reviewed-by%3Akratsg" title="Reviewed Pull Requests">👀</a> <a href="#security-kratsg" title="Security">🛡️</a> <a href="#platform-kratsg" title="Packaging/porting to new platform">📦</a> <a href="https://github.com/cohm/indico-mcp/issues?q=author%3Akratsg" title="Bug reports">🐛</a> <a href="#ideas-kratsg" title="Ideas, Planning, & Feedback">🤔</a> <a href="#projectManagement-kratsg" title="Project Management">📆</a></td>
     </tr>
   </tbody>
 </table>

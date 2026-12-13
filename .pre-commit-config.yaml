@@ -1,9 +1,4 @@
-ci:
-  autoupdate_commit_msg: "chore(deps): update pre-commit hooks"
-  autofix_commit_msg: "style: pre-commit fixes"
-  autoupdate_schedule: "monthly"
-
-exclude: ^.cruft.json|.copier-answers.yml|pixi.lock$
+exclude: ^pixi.lock$
 
 repos:
   - repo: https://github.com/adamchainz/blacken-docs

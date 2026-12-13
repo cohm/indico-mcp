@@ -1,11 +1,11 @@
 """Request id, JSON logs and the access line, so one call can be followed end to end.
 
-The AF MCP broker sends its correlation id as ``X-Request-ID`` on every request
-to a backend. In HTTP mode ``RequestLogMiddleware`` binds it for the request and
-writes the access line, ``JsonFormatter`` puts it on every line written
-meanwhile (AF guide L1, L2), and ``ToolCallMiddleware`` writes one
-``tool.call`` line per tool invocation. A health probe that succeeds writes no
-line (L3).
+A gateway or proxy in front of the server can send its correlation id as
+``X-Request-ID``; without one the server generates an id. In HTTP mode
+``RequestLogMiddleware`` binds it for the request and writes the access line,
+``JsonFormatter`` puts it on every line written meanwhile (AF guide L1, L2),
+and ``ToolCallMiddleware`` writes one ``tool.call`` line per tool invocation. A
+health probe that succeeds writes no line (L3).
 
 Over stdio, stdout carries the MCP protocol, so logging is never pointed there:
 ``configure_logging`` is called for the HTTP transport only.
@@ -51,7 +51,7 @@ QUIET_LOGGERS = {
 }
 
 log = logging.getLogger("indico_mcp")
-# The broker's X-Request-ID for the request being served. A ContextVar so tool
+# The caller's X-Request-ID for the request being served. A ContextVar so tool
 # code and library log calls carry it without passing it around.
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
@@ -101,7 +101,7 @@ def configure_logging(stream: TextIO | None = None) -> None:
 class RequestLogMiddleware:
     """Bind ``X-Request-ID`` for the request and write its access line.
 
-    The broker's id is authoritative; one is generated only when the header is
+    The caller's id is authoritative; one is generated only when the header is
     absent, so every line still carries an id. A health probe that succeeds
     writes no access line; a failing one does.
     """

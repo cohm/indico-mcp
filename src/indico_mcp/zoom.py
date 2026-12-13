@@ -14,16 +14,16 @@ def zoom_links(description: str | None) -> list[str]:
     """Return Zoom join links explicitly present in exported event text/HTML."""
     if not isinstance(description, str):
         return []
-    links = []
+    links: dict[str, None] = {}
     for match in re.findall(r'https?://[^\s<>"\']+', unescape(description)):
         url = match.rstrip(".,;:!?)")
         try:
             host = (urlparse(url).hostname or "").lower()
         except ValueError:
             continue
-        if (host == "zoom.us" or host.endswith(".zoom.us")) and url not in links:
-            links.append(url)
-    return links
+        if host == "zoom.us" or host.endswith(".zoom.us"):
+            links[url] = None
+    return list(links)
 
 
 class _TextExtractor(HTMLParser):

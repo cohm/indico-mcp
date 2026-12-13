@@ -221,3 +221,80 @@ def test_a_verified_caller_without_a_subject_is_refused(monkeypatch):
 def test_stdio_has_no_caller_key(monkeypatch):
     monkeypatch.setattr(limits, "get_access_token", lambda: None)
     assert limits._verified_caller(None) is None
+
+
+async def test_both_waits_share_one_deadline():
+    # alice's own slot frees after most of the deadline; the server-wide slot
+    # stays taken. Her call must be refused when the one deadline runs out,
+    # not after a second full wait for the server-wide slot.
+    wait = 0.3
+    limit = CallerConcurrencyLimit(
+        per_caller=1, total=2, wait_seconds=wait, key=_by_argument
+    )
+    ok = ToolResult(content="ok")
+    never = asyncio.Event()
+    running = asyncio.Event()
+
+    async def hold(_context: Any) -> ToolResult:
+        running.set()
+        await never.wait()
+        return ok
+
+    async def hold_briefly(_context: Any) -> ToolResult:
+        running.set()
+        await asyncio.sleep(0.2)
+        return ok
+
+    alice_first = asyncio.create_task(
+        limit.on_call_tool(_context("alice"), hold_briefly)
+    )
+    await running.wait()
+    running.clear()
+    # bob takes the second server-wide slot and keeps it; when alice's first
+    # call ends, her own slot and its server-wide slot are free, so a third
+    # caller takes that one.
+    bob = asyncio.create_task(limit.on_call_tool(_context("bob"), hold))
+    await running.wait()
+    running.clear()
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    alice_second = asyncio.create_task(limit.on_call_tool(_context("alice"), hold))
+    await asyncio.sleep(0.1)
+    carol = asyncio.create_task(limit.on_call_tool(_context("carol"), hold))
+    # wait_for: a regression that let alice's call through would otherwise
+    # hang in hold() instead of failing.
+    with pytest.raises(ToolError, match=r"^\[rate_limited\] "):
+        await asyncio.wait_for(alice_second, 2)
+    elapsed = loop.time() - started
+
+    # Two separate waits would take about 2 * wait (0.5 s here).
+    assert elapsed < 2 * wait - 0.05
+    # The refused call gave back alice's own slot: only bob and carol remain.
+    assert limit.active_callers() == 2
+    for task in (alice_first, bob, carol):
+        task.cancel()
+    await asyncio.gather(alice_first, bob, carol, return_exceptions=True)
+
+    async def done(_context: Any) -> ToolResult:
+        return ok
+
+    # With the others gone, alice's next call runs at once.
+    assert await asyncio.wait_for(limit.on_call_tool(_context("alice"), done), 1) is ok
+
+
+async def test_a_refusal_suggests_fewer_parallel_calls():
+    release = asyncio.Event()
+    limit = CallerConcurrencyLimit(
+        per_caller=1, total=10, wait_seconds=0.05, key=_by_argument
+    )
+    app = _app(limit, release)
+
+    first = asyncio.create_task(_call(app, "alice"))
+    await asyncio.sleep(0.05)
+    second = await _call(app, "alice")
+    release.set()
+    await first
+
+    assert "fewer" in second.content[0].text
+    assert "parallel" in second.content[0].text

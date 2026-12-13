@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
+from .errors import ErrorCategory
+
 
 def _date_str(d: dict[str, Any] | str | None) -> str | None:
     """Convert an Indico {date, time, tz} dict to an ISO 8601 string.
@@ -389,6 +391,12 @@ class ZoomMeeting(_Result):
     passcode: str | None = _optional("Passcode explicitly shown for this room.")
 
 
+CalendarExportStatus = (
+    Literal["matched", "event_not_uniquely_found", "invalid_calendar"] | ErrorCategory
+)
+PublicPageStatus = Literal["recognized", "no_recognized_zoom"] | ErrorCategory
+
+
 class EventZoomInfo(_Result):
     """Meeting details and lookup status for one Indico event."""
 
@@ -399,13 +407,13 @@ class EventZoomInfo(_Result):
         description="Unscoped links from the event description and calendar."
     )
     passcodes: list[str] = Field(description="Explicitly labelled, unscoped passcodes.")
-    calendar_export_status: str = Field(
+    calendar_export_status: CalendarExportStatus = Field(
         description="Whether the requested event was matched in the calendar."
     )
     public_videoconferences: list[ZoomMeeting] = Field(
         description="Zoom rooms on the public page, with their associations."
     )
-    public_page_status: str = Field(
+    public_page_status: PublicPageStatus = Field(
         description="Whether Zoom rooms were recognized on the public page."
     )
 
@@ -501,6 +509,9 @@ class CategoryInfo(_Result):
     subcategories: list[CategoryRef] | None = _optional("Direct subcategories.")
     event_count: int | None = _optional(
         "Events in the category, when only the export API answered."
+    )
+    event_count_is_lower_bound: bool | None = _optional(
+        "True when visible events were found past the ones read to count them."
     )
     note: str | None = _optional("What is missing and where to look instead.")
 

@@ -18,6 +18,8 @@ CATEGORISED = re.compile(r"^\[[a-z_]+\] \S")
 class RaisingClient:
     """Stands in for IndicoClient; every request fails with one IndicoError."""
 
+    request_timeout = 60
+
     def __init__(self, error: IndicoError) -> None:
         self.error = error
 
@@ -39,6 +41,8 @@ class RaisingClient:
 
 class EmptyClient:
     """Stands in for IndicoClient; Indico answers every request with no results."""
+
+    request_timeout = 60
 
     async def export(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"count": 0, "results": []}

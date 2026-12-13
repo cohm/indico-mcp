@@ -5,8 +5,10 @@ icon: lucide/settings
 # Configuration
 
 indico-mcp is configured through `INDICO_*` environment variables and a few
-command-line flags. A `.env` file is loaded at startup (copy `.env.example` to
-start one); variables already set in the environment win over it.
+command-line flags. At startup the server also reads `.env` from the directory
+it is started in (copy `.env.example` to start one). Only that directory is
+read: a `.env` in a parent directory, or next to the installed package, is
+ignored. Variables already set in the environment win over the file.
 
 ## Environment variables
 
@@ -56,9 +58,10 @@ refuse an `instance` that is not configured and list the valid names.
 
 ### Other variables
 
-| Variable                 | Default         | Description                                                  |
-| ------------------------ | --------------- | ------------------------------------------------------------ |
-| `INDICO_ROOMS_CACHE_DIR` | `~/.indico_mcp` | Where `discover_rooms` saves `<instance>_rooms.json` (stdio) |
+| Variable                 | Default         | Description                                                                                                                                                                                                                                                                                         |
+| ------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INDICO_ROOMS_CACHE_DIR` | `~/.indico_mcp` | Where `discover_rooms` saves `<instance>_rooms.json` (stdio)                                                                                                                                                                                                                                        |
+| `INDICO_REQUEST_TIMEOUT` | `60`            | Seconds one Indico request may take in all: a read with its retry and whole body, or a download with its whole body. Must be a positive number; the server refuses to start otherwise. A gateway's per-tool timeout should exceed it by at least 5 s ([HTTP deployment](http-deployment.md#limits)) |
 
 The live tests read `INDICO_E2E_URL` and `INDICO_E2E_TOKEN`; see
 [Contributing](contributing.md).
@@ -112,7 +115,8 @@ A few tools call Indico web endpoints instead of the export API, and for
 protected content those need `read:everything`:
 
 - `search_categories` (`/category/search`) and `list_category_info`
-  (`/category/<id>/info`).
+  (`/category/<id>/info`), which falls back to the export, with only an event
+  count, when the info endpoint refuses the token's scope.
 - `search_events_by_keyword` (`/search/api/search`), which falls back to the
   export title search when the search API refuses the token.
 - `get_attachment_content` and `download_attachment`, which fetch attachment

@@ -5,10 +5,12 @@
 
 # -- Container image. There is no published indico-mcp image; the chart runs
 # the prefix-dev pixi image and installs indico-mcp from conda-forge at pod
-# startup (see the initContainer).
+# startup (see the initContainer). The tag is pinned by digest
+# (<tag>@sha256:<digest>), so a re-pushed tag cannot change what runs; when
+# overriding it, give the new tag with its own digest, or the tag alone.
 image:
   repository: ghcr.io/prefix-dev/pixi
-  tag: "0.69.0-jammy"
+  tag: "0.69.0-jammy@sha256:4d117651c5f76b963fc4050fd6f543e73311702ccc60cb81178d2278737cfd2e"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -26,7 +28,10 @@ indicoMcp:
   # name -> version-spec map.
   extraPixiDependencies: {}
   # Frozen pixi.lock content for reproducible installs. Empty by default (a
-  # release must exist before it can be locked). Supply with, e.g.:
+  # release must exist before it can be locked), and then every pod start
+  # resolves indico-mcp's dependencies from conda-forge afresh: versions can
+  # drift between pods and restarts, and the pod needs egress to conda-forge.
+  # Supply with, e.g.:
   #   helm install ... --set-file indicoMcp.pixiLockContent=pixi.lock
   # When set, the lock is mounted alongside pixi.toml and pixi installs from it.
   pixiLockContent: ""
@@ -61,7 +66,11 @@ extraArgs: []
 # -- Extra environment variables for the main container (free-form list of
 # corev1.EnvVar). Use for settings the chart does not template. INDICO_TOKEN
 # and INDICO_<NAME>_TOKEN are refused: HTTP mode serves each caller with their
-# own token, and the server will not start with a shared one.
+# own token, and the server will not start with a shared one. For example,
+# INDICO_REQUEST_TIMEOUT (seconds per Indico request, default 60):
+#   extraEnv:
+#     - name: INDICO_REQUEST_TIMEOUT
+#       value: "60"
 extraEnv: []
 
 # -- Extra volumes / volume mounts rendered verbatim into the pod spec and the
@@ -78,20 +87,24 @@ extraEnv: []
 extraVolumes: []
 extraVolumeMounts: []
 
-# The MCP endpoint is meant to sit behind an MCP gateway (such as the AF
-# credential broker), reached through the Service. Enable an Ingress only to
-# expose the server directly; clients must then send their own Indico token as
-# the bearer.
+# The MCP endpoint is usually reached through the Service, for example by an
+# MCP gateway in the cluster. Enable an Ingress only to expose the server
+# directly; clients must then send their own Indico token as the bearer.
 ingress:
   enabled: false
-  className: nginx
+  # IngressClass name; empty uses the cluster's default class.
+  className: ""
   # External hostname (required when enabled).
   host: ""
-  annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+  # Annotations for your ingress controller, e.g. to have cert-manager issue
+  # the TLS certificate:
+  #   annotations:
+  #     cert-manager.io/cluster-issuer: letsencrypt-prod
+  annotations: {}
   tls:
     enabled: true
-    # TLS Secret name. Defaults to <fullname>-tls when empty.
+    # TLS Secret name. Defaults to <fullname>-tls when empty. The Secret must
+    # exist, or be created by something like cert-manager (see annotations).
     secretName: ""
 
 service:
@@ -99,6 +112,8 @@ service:
   # External service port mapped to server.port.
   port: 80
 
+# The server never calls the Kubernetes API, so the pod and any ServiceAccount
+# the chart creates set automountServiceAccountToken: false.
 serviceAccount:
   create: false
   name: ""
@@ -134,10 +149,9 @@ affinity: {}
 podSecurityContext: {}
 
 # -- Container-level securityContext (rendered as-is via toYaml), applied to
-# both the pixi-install init container and the main container. Stricter than
-# the rucio-mcp/ami-mcp charts: pixi writes only to the manifest directory
-# (/workspace/.pixi) and its package cache (~/.cache/rattler, with HOME set to
-# /workspace), plus /tmp, all emptyDirs. So `pixi install`, `pixi shell-hook`
+# both the pixi-install init container and the main container. pixi writes
+# only to the manifest directory (/workspace/.pixi) and its package cache
+# (~/.cache/rattler, with HOME set to /workspace), plus /tmp, all emptyDirs. So `pixi install`, `pixi shell-hook`
 # and indico-mcp itself run as a non-root user on a read-only root filesystem
 # (checked with the ghcr.io/prefix-dev/pixi:0.69.0-jammy image as uid 1000).
 securityContext:

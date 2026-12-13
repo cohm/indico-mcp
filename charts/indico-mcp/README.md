@@ -27,7 +27,7 @@ it directly.
 | Key                                         | Default                   | Description                                                           |
 | ------------------------------------------- | ------------------------- | --------------------------------------------------------------------- |
 | `image.repository`                          | `ghcr.io/prefix-dev/pixi` | Image the init + main containers run (no published indico-mcp image)  |
-| `image.tag`                                 | `0.69.0-jammy`            | pixi image tag                                                        |
+| `image.tag`                                 | `0.69.0-jammy@sha256:…`   | pixi image tag, pinned by digest                                      |
 | `image.pullPolicy`                          | `IfNotPresent`            | Image pull policy                                                     |
 | `imagePullSecrets`                          | `[]`                      | Pull secrets for the pixi image                                       |
 | `nameOverride` / `fullnameOverride`         | `""`                      | Override the chart name / the full resource name                      |
@@ -44,9 +44,9 @@ it directly.
 | `extraEnv`                                  | `[]`                      | Extra `corev1.EnvVar`s; `INDICO_TOKEN`/`INDICO_<NAME>_TOKEN` refused  |
 | `extraVolumes` / `extraVolumeMounts`        | `[]`                      | Extra volumes / mounts for the main container (verbatim)              |
 | `ingress.enabled`                           | `false`                   | Create an Ingress                                                     |
-| `ingress.className`                         | `nginx`                   | Ingress class                                                         |
+| `ingress.className`                         | `""`                      | IngressClass; empty uses the cluster default                          |
 | `ingress.host`                              | `""`                      | External hostname (required when `ingress.enabled`)                   |
-| `ingress.annotations`                       | cert-manager issuer       | Ingress annotations                                                   |
+| `ingress.annotations`                       | `{}`                      | Ingress annotations, e.g. a cert-manager issuer                       |
 | `ingress.tls.enabled`                       | `true`                    | Enable TLS on the Ingress                                             |
 | `ingress.tls.secretName`                    | `""`                      | TLS Secret name; defaults to `<fullname>-tls`                         |
 | `service.type`                              | `ClusterIP`               | Service type                                                          |
@@ -60,14 +60,17 @@ it directly.
 | `podSecurityContext`                        | `{}`                      | Pod-level securityContext (verbatim)                                  |
 | `securityContext`                           | non-root, read-only root  | Container securityContext for init + main containers (uid 1000)       |
 
-The chart has no NetworkPolicy (deployments add their own), and no
+Pods do not mount a ServiceAccount token
+(`automountServiceAccountToken: false`): the server never calls the Kubernetes
+API. The chart has no NetworkPolicy (deployments add their own), and no
 ServiceMonitor or Grafana dashboard: indico-mcp exposes no `/metrics` endpoint.
 
 ## Freezing the deployed version
 
-By default `pixi install` resolves dependencies fresh at each pod start. For
-reproducible rollouts, generate a lock against the rendered `pixi.toml` after a
-release and feed it back in:
+By default `pixi install` resolves dependencies from conda-forge at each pod
+start, so versions can drift between pods and every pod needs egress to
+conda-forge. For reproducible rollouts, generate a lock against the rendered
+`pixi.toml` after a release and feed it back in:
 
 ```bash
 helm template a ./charts/indico-mcp --show-only templates/configmap.yaml \

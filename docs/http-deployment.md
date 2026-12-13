@@ -37,8 +37,10 @@ $ INDICO_BASE_URL=https://indico.cern.ch INDICO_TOKEN=indp_... indico-mcp --tran
 indico-mcp: error: HTTP mode authenticates each caller with their own token; unset INDICO_TOKEN (or INDICO_<NAME>_TOKEN) so no shared token is served.
 ```
 
-A `.env` file in the working directory is read in HTTP mode too, so make sure it
-does not set a token.
+HTTP mode reads `.env` from the working directory too, and only from there; a
+`.env` in a parent directory is ignored, so an unrelated file such as `~/.env`
+cannot set `INDICO_BASE_URL`. Make sure the working directory's `.env` sets no
+token. Variables set in the environment win over the file.
 
 ## Bearer verification
 
@@ -50,6 +52,7 @@ Before any tool runs, the server checks it with `GET <base_url>/api/user/`:
 | ------------------------------------------------------------- | --------------------------------------- |
 | 200 with a user record                                        | the request is served as that user      |
 | 401 or 403, or `200 null` (no identity)                       | **401** `invalid_token`                 |
+| (not asked: the token has non-ASCII characters)               | **401** `invalid_token`                 |
 | no `Authorization` header at all                              | **401** with `WWW-Authenticate: Bearer` |
 | network error, 5xx, a redirect, a non-JSON or malformed reply | **503** `temporarily_unavailable`       |
 
@@ -71,12 +74,16 @@ www-authenticate: Bearer error="invalid_token", error_description="Authenticatio
 $ # with INDICO_BASE_URL pointing at a host that does not answer
 HTTP/1.1 503 Service Unavailable
 
-{"error":"temporarily_unavailable","error_description":"Network error verifying token at https://127.0.0.1:9/api/user/: All connection attempts failed"}
+{"error":"temporarily_unavailable","error_description":"Indico could not be reached to check the token. This is likely transient: retry in a few seconds."}
 ```
 
-Redirects are not followed during the check, so the token is never sent to
-another host; a wrong base URL that redirects shows up as a 503 naming the
-redirect target.
+The 503 body is the same whatever the cause; the server log names it (for
+example
+`Network error verifying token at https://127.0.0.1:9/api/user/: All connection attempts failed`),
+so internal URLs never reach an unauthenticated caller. Redirects are not
+followed during the check, so the token is never sent to another host; a wrong
+base URL that redirects shows up as a 503 whose log line names the redirect
+target.
 
 ### Scopes
 
@@ -118,12 +125,35 @@ or the model's context:
   example 500 events per `get_category_contributions` call). Attachments come
   back inline only up to 2 MB.
 - **Concurrency.** Each caller (Indico user ID) may have 4 tool calls running at
-  once, and each server process 16 across all callers. A call that waits more
-  than 5 s for a slot is refused with `[rate_limited]` and a message saying to
-  retry. Over stdio only the process-wide 16 applies.
-- **Retries.** A read that fails to connect, loses its connection, or meets a
-  502, 503 or 504 is tried once more after 0.5 s. `book_room` is never repeated.
-- **Timeouts.** Indico requests time out after 30 s, token checks after 10 s.
+  once, and each server process 16 across all callers. A call waits for both
+  slots under one deadline of 5 s in total; if it has not got both by then, it
+  is refused with `[rate_limited]` and a message saying to retry with fewer
+  calls in parallel. Excess calls are refused rather than queued without bound.
+  A slow tool (for example `get_category_contributions`, which makes up to 11
+  Indico requests) holds its slot for as long as it runs, so an agent that fires
+  more than 4 such calls at once should expect refusals. Over stdio only the
+  process-wide 16 applies.
+- **Retries.** A read that fails to connect, loses its connection (a reset
+  socket, `ReadError` or `WriteError`, or a connection closed mid-answer), or
+  meets a 502, 503 or 504 is tried once more after 0.5 s, if enough of the
+  request budget (below) is left for a connect and that pause. A read timeout is
+  not retried. Only reads of Indico's JSON endpoints are retried; an attachment
+  download is not, and `book_room` is never repeated.
+- **Timeouts.** Each step of an Indico request has its own timeout: 5 s for each
+  connect step (TCP, then TLS) and 45 s for each wait for data. Token checks
+  time out after 10 s. On top of that, one request gets at most
+  `INDICO_REQUEST_TIMEOUT` seconds in total (default 60): for a read, both
+  attempts and the whole body; for an attachment download
+  (`get_attachment_content`, `download_attachment`), the whole body. So an
+  answer that trickles in is cut off too. A cold (uncached) export of a large
+  category on indico.cern.ch takes 16–19 s to its first byte and up to about 30
+  s in all, which is what these defaults allow for.
+- **Gateway timeout.** A tool call first waits up to 5 s for its concurrency
+  slots, then makes its Indico request. Set the gateway's per-tool timeout above
+  `INDICO_REQUEST_TIMEOUT` plus 5 s, or the gateway cuts calls off before this
+  server reports why. For example, with the 60 s default, give the service entry
+  in the AF MCP gateway `timeout_seconds: 90`. A tool that makes several Indico
+  requests (such as `get_category_contributions`) can take longer still.
 
 ## Logs
 
@@ -173,7 +203,14 @@ Without a gateway, each user's MCP client sends their own Indico token:
 
 The token needs `read:legacy_api` and `read:everything` (or `read:user`).
 
-## Behind an MCP gateway (AF MCP platform)
+## Behind an MCP gateway: an example from one site
+
+!!! example "One site's deployment, not a requirement"
+
+    This section describes how one site, the UChicago ATLAS Analysis Facility,
+    runs indico-mcp. Any gateway that forwards each user's own Indico token as
+    the bearer works the same way; the names, URLs and values below are that
+    site's.
 
 At the UChicago ATLAS Analysis Facility, indico-mcp runs behind the AF MCP
 gateway ([af-mcp-platform](https://github.com/maniaclab/af-mcp-platform)), a
@@ -273,6 +310,6 @@ With `prefix: indico` the gateway exposes the tools as `indico_whoami`,
 chart's default), which hides `book_room`; the `agent_policy` above relies on
 that.
 
-The HelmRelease, the NetworkPolicy that admits only the broker, and the chart
-values for this deployment are in
-[Deploying at an Analysis Facility with Flux](helm.md#deploying-at-an-analysis-facility-with-flux).
+The site deploys the [Helm chart](helm.md) from a release tag with Flux, with
+`readOnly: true`, no Ingress, and a NetworkPolicy that admits only the broker's
+pods, like the one in [Behind an MCP gateway](helm.md#behind-an-mcp-gateway).
