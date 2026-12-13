@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 
 from .config import DEFAULT_REQUEST_TIMEOUT, InstanceConfig
 from .errors import ErrorCategory
@@ -44,11 +44,11 @@ _RETRY_DELAY_SECONDS = 0.5
 # connection Indico's side has already closed.
 # A read timeout is not among them: the call has already waited its full timeout.
 _RETRYABLE_ERRORS = (
-    httpx.ConnectError,
-    httpx.ConnectTimeout,
-    httpx.RemoteProtocolError,
-    httpx.ReadError,
-    httpx.WriteError,
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.RemoteProtocolError,
+    httpx2.ReadError,
+    httpx2.WriteError,
 )
 # Gateway answers in front of Indico while it restarts or is overloaded.
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
@@ -58,7 +58,7 @@ _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 # indico.cern.ch takes 16-19 s to its first byte). They bound single steps, not
 # the whole request: a slow trickle of data never trips the read timeout. The
 # client's request_timeout (INDICO_REQUEST_TIMEOUT) bounds the whole request.
-_TIMEOUT = httpx.Timeout(45.0, connect=5.0)
+_TIMEOUT = httpx2.Timeout(45.0, connect=5.0)
 
 _TRANSIENT = "This is likely transient: retry the call in a few seconds."
 
@@ -130,7 +130,7 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return (scheme, parsed.hostname or "", port)
 
 
-def _json_body(resp: httpx.Response) -> dict[str, Any]:
+def _json_body(resp: httpx2.Response) -> dict[str, Any]:
     if "json" not in resp.headers.get("content-type", ""):
         return {}
     try:
@@ -140,7 +140,7 @@ def _json_body(resp: httpx.Response) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def _success_body(resp: httpx.Response, context: str) -> dict[str, Any]:
+def _success_body(resp: httpx2.Response, context: str) -> dict[str, Any]:
     """Return a successful response's JSON object, or raise a categorised error."""
     try:
         body = resp.json()
@@ -152,7 +152,7 @@ def _success_body(resp: httpx.Response, context: str) -> dict[str, Any]:
     return body
 
 
-def _declared_length(resp: httpx.Response) -> int:
+def _declared_length(resp: httpx2.Response) -> int:
     """Return the response's Content-Length, or 0 if it is absent or malformed.
 
     0 means unknown: the size limit is then enforced while reading.
@@ -163,7 +163,7 @@ def _declared_length(resp: httpx.Response) -> int:
         return 0
 
 
-def _oauth_error(resp: httpx.Response) -> tuple[str, str] | None:
+def _oauth_error(resp: httpx2.Response) -> tuple[str, str] | None:
     """Return (error, description) if Indico refused the request's token.
 
     Indico reports this either as a JSON body ({"error": ..., "error_description"
@@ -204,9 +204,9 @@ class IndicoError(Exception):
         self.category: ErrorCategory = category
 
 
-def _network_error(exc: httpx.RequestError, what: str) -> IndicoError:
+def _network_error(exc: httpx2.RequestError, what: str) -> IndicoError:
     """Return the IndicoError for a request that got no answer from Indico."""
-    # Some httpx exceptions (timeouts) have empty text, so name the type too.
+    # Some httpx2 exceptions (timeouts) have empty text, so name the type too.
     detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
     return IndicoError(
         f"Network error {what} ({detail}). {_TRANSIENT}",
@@ -265,7 +265,7 @@ class IndicoClient:
         # its cookie jar: a session cookie Indico set on one caller's request
         # would be sent with the next caller's. Every request authenticates
         # with a bearer token, so no cookie is ever needed; refuse them all.
-        self._http = httpx.AsyncClient(
+        self._http = httpx2.AsyncClient(
             headers={"Accept": "application/json"},
             cookies=refuse_all_cookies(),
             follow_redirects=True,
@@ -282,7 +282,7 @@ class IndicoClient:
 
     def _raise_for_indico_error(
         self,
-        resp: httpx.Response,
+        resp: httpx2.Response,
         context: str,
         *,
         scope: str | None = None,
@@ -389,7 +389,7 @@ class IndicoClient:
             msg = f"Indico returned HTML instead of JSON for {context}.{scope_note}"
             raise IndicoError(msg, status, category="insufficient_scope")
 
-    async def _read(self, url: str, params: dict[str, _ParamValue]) -> httpx.Response:
+    async def _read(self, url: str, params: dict[str, _ParamValue]) -> httpx2.Response:
         """GET ``url``, trying once more after a failure a repeat may fix (AF guide E3).
 
         The whole read, retry and body included, is bounded by
@@ -407,7 +407,7 @@ class IndicoClient:
 
     async def _read_with_retry(
         self, url: str, params: dict[str, _ParamValue]
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         clean_params = {k: v for k, v in params.items() if v is not None}
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -416,10 +416,10 @@ class IndicoClient:
                 resp = await self._http.get(
                     url, params=clean_params, headers=self._auth_headers()
                 )
-            except httpx.RequestError as exc:
+            except httpx2.RequestError as exc:
                 if attempt or not isinstance(exc, _RETRYABLE_ERRORS):
                     raise _network_error(exc, f"reaching {self._base_url}") from exc
-                failure: httpx.RequestError | httpx.Response = exc
+                failure: httpx2.RequestError | httpx2.Response = exc
             else:
                 if attempt or resp.status_code not in _RETRYABLE_STATUSES:
                     return resp
@@ -430,7 +430,7 @@ class IndicoClient:
             if left < (_TIMEOUT.connect or 0) + _RETRY_DELAY_SECONDS:
                 break
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
-        if isinstance(failure, httpx.Response):
+        if isinstance(failure, httpx2.Response):
             return failure
         raise _network_error(failure, f"reaching {self._base_url}") from failure
 
@@ -465,7 +465,7 @@ class IndicoClient:
             resp = await self._http.post(
                 url, data=clean_data, headers=self._auth_headers()
             )
-        except httpx.RequestError as exc:
+        except httpx2.RequestError as exc:
             # Never repeated: a second POST could create a second booking.
             raise _network_error(exc, f"reaching {self._base_url}") from exc
 
@@ -487,7 +487,7 @@ class IndicoClient:
         return _success_body(resp, context)
 
     async def _raise_for_download_error(
-        self, resp: httpx.Response, url: str, scope: str | None
+        self, resp: httpx2.Response, url: str, scope: str | None
     ) -> None:
         """Raise the IndicoError for a streamed download's error response.
 
@@ -502,7 +502,7 @@ class IndicoClient:
                 break
         # Only the content-type is carried over: aiter_bytes() has already
         # decoded the body, so a content-encoding header would decode it twice.
-        bounded = httpx.Response(
+        bounded = httpx2.Response(
             resp.status_code,
             headers={"content-type": resp.headers.get("content-type", "")},
             content=bytes(head[:_MAX_ERROR_BODY]),
@@ -529,7 +529,7 @@ class IndicoClient:
             f"{m['folder']}/{m['attachment']}.bin"
         )
 
-    def _check_final_host(self, resp: httpx.Response, url: str) -> None:
+    def _check_final_host(self, resp: httpx2.Response, url: str) -> None:
         """Refuse a response that a redirect brought from another host."""
         # Indico sends an anonymous caller asking for a protected file to its
         # login page, which on an SSO instance then leaves for the SSO host.
@@ -537,7 +537,7 @@ class IndicoClient:
         if any(r.url.path.startswith(login) for r in resp.history):
             raise self._protected_page_error(resp, url, "redirected to the login page")
         # Belt-and-suspenders: verify no cross-host redirect occurred.
-        # httpx already strips the Authorization header on cross-host redirects
+        # httpx2 already strips the Authorization header on cross-host redirects
         # (RFC behaviour), but we refuse the result anyway to avoid surprises.
         final_host = urlparse(str(resp.url)).netloc
         if final_host and _origin(str(resp.url)) != self._base_origin:
@@ -548,10 +548,10 @@ class IndicoClient:
             raise IndicoError(msg)
 
     def _protected_page_error(
-        self, resp: httpx.Response, url: str, what: str
+        self, resp: httpx2.Response, url: str, what: str
     ) -> IndicoError:
         """Return the error for a protected file that Indico answered with a page."""
-        # The first request's headers: httpx drops the token on a redirect to
+        # The first request's headers: httpx2 drops the token on a redirect to
         # another host, such as an SSO login page.
         first = resp.history[0] if resp.history else resp
         has_token = "Authorization" in first.request.headers
@@ -643,7 +643,7 @@ class IndicoClient:
                         if export_url and exc.category == "insufficient_scope":
                             raise self._no_download_scope_error(exc, url) from exc
                         raise
-        except httpx.RequestError as exc:
+        except httpx2.RequestError as exc:
             raise _network_error(exc, "downloading file") from exc
         except TimeoutError:
             msg = (
@@ -655,7 +655,7 @@ class IndicoClient:
             raise IndicoError(msg, category="upstream_unavailable") from None
 
     async def _finish_download(
-        self, resp: httpx.Response, url: str, max_size: int, scope: str | None
+        self, resp: httpx2.Response, url: str, max_size: int, scope: str | None
     ) -> DownloadResult:
         """Read a streamed download response into a DownloadResult, or raise.
 

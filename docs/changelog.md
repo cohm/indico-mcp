@@ -103,6 +103,8 @@ outputs changed shape in #20, #21 and #22.
 - The pixi environments need glibc 2.34 or later on Linux, because fastmcp 4.2
   depends on `caio` 0.12, which requires it (#39). The Helm chart's pixi image
   has glibc 2.35.
+- The server's HTTP client is httpx2, which the MCP SDK already uses. httpx is
+  no longer a dependency.
 
 ### New
 

@@ -47,7 +47,7 @@ PUBLIC_ATTACHMENT = (
 
 
 async def test_real_indico_public_attachment_downloads_anonymously(caplog):
-    caplog.set_level(logging.INFO, logger="httpx")
+    caplog.set_level(logging.INFO, logger="httpx2")
     client = IndicoClient(InstanceConfig(name="e2e", base_url=E2E_URL, token=None))
     try:
         result = await client.download(PUBLIC_ATTACHMENT)
@@ -55,8 +55,8 @@ async def test_real_indico_public_attachment_downloads_anonymously(caplog):
         await client.aclose()
     assert result.filename == "chep2024_bulletin_no_1.pdf"
     assert result.content.startswith(b"%PDF")
-    # httpx logs one line per request: an anonymous caller skips the export
+    # httpx2 logs one line per request: an anonymous caller skips the export
     # and the display URL answers directly.
-    requests = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+    requests = [r.getMessage() for r in caplog.records if r.name == "httpx2"]
     assert len(requests) == 1
     assert PUBLIC_ATTACHMENT in requests[0]
