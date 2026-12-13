@@ -2202,9 +2202,10 @@ async def discover_rooms(
     }
     # Write atomically: write to a temp file first, then rename into place.
     # This prevents a corrupt half-written cache if the process is interrupted.
+    # replace(), not rename(): on Windows rename() refuses an existing target.
     tmp_path = cache_path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(cache, indent=2))
-    tmp_path.rename(cache_path)
+    tmp_path.replace(cache_path)
 
     return DiscoveredRooms(
         cache_path=str(cache_path),
