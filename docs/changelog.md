@@ -140,6 +140,9 @@ outputs changed shape in #20, #21 and #22.
   and port.
 - A refused download names the scope the refusing URL checks: `read:legacy_api`
   for the export, `read:everything` for an attachment's display URL.
+- The server no longer instructs the assistant to ask again before reading
+  relevant protected attachments for a meeting lookup or summary you request.
+  Indico access controls and client approvals still apply (#47).
 
 ### Other changes to tool results
 
