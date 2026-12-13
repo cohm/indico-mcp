@@ -329,7 +329,8 @@ class Attachment(_Result):
     description: str | None = _optional("Description.")
     modified: str | None = _optional("Last change, ISO 8601.")
     is_protected: bool | None = _optional(
-        "True when access is restricted. Restrictions may be inherited."
+        "True when access is restricted. False does not imply public access "
+        "because restrictions may be inherited."
     )
     filename: str | None = _optional("File name (files only).")
     content_type: str | None = _optional("MIME type (files only).")

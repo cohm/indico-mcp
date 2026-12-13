@@ -92,12 +92,8 @@ the AI reads the file, the file content is forwarded to the LLM provider.
 - Check whether the event or category is internal or access-restricted.
 - Verify your organisation's data-handling and AI-usage policies.
 - For confidential or proprietary material, prefer a locally-hosted LLM.
-- A requested meeting lookup or summary, including an authorized standing
-  workflow, covers reading relevant attachments with the current Indico
-  identity. Protection may be inherited. Respect access denials, data-handling
-  rules and client approvals. Ask if the scope or intended disclosure is
-  unclear. Sharing with other people or services requires explicit
-  authorization.
+- Treat attachments as potentially restricted even when `is_protected` is
+  `false`. They may inherit access restrictions from the event.
 
 ### Token and access control
 

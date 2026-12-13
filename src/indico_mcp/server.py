@@ -260,12 +260,14 @@ Indico agendas and attachments may contain sensitive or confidential information
 — internal meeting minutes, unpublished research, restricted-access talks, and
 similar material. Apply the following rules at all times:
 
-- A user's request or authorized standing workflow to look up or summarize a
-  meeting covers reading relevant attachments with the current Indico identity.
-  Protection may be inherited. Respect Indico access denials and separate client
-  approvals. Ask if the scope or intended disclosure is unclear.
-- Agenda and attachment content is processed by the configured LLM provider.
-  Follow the user's data-handling restrictions and obtain explicit authorization
+- When the user asks you to look up or summarize a meeting, you may read
+  relevant attachments, including protected ones, with the current Indico
+  identity. Respect Indico access denials and any required client approvals.
+  Ask the user if the scope or intended disclosure is unclear.
+- Warn the user before fetching large amounts of agenda data from an event
+  or category that appears internal or confidential.
+- The configured LLM provider processes agenda and attachment content.
+  Follow the user's data-handling restrictions and obtain explicit permission
   before sharing with other people or services.
 
 ## Finding the right category_id
@@ -2035,9 +2037,6 @@ async def download_attachment(
     Maximum file size: 100 MB.
 
     Opening the saved file sends its content to the configured LLM provider.
-    An authorized meeting lookup or summary covers reading relevant protected
-    attachments. Ask if the scope or intended disclosure is unclear, and honor
-    separate client approvals and data-handling restrictions.
     """
     client = _client(instance)
     try:
@@ -2103,9 +2102,6 @@ async def get_attachment_content(
     metadata, content_included=false, and a next_step with the URL for the user.
 
     Inline content is sent to the configured LLM provider.
-    An authorized meeting lookup or summary covers reading relevant protected
-    attachments. Ask if the scope or intended disclosure is unclear, and honor
-    separate client approvals and data-handling restrictions.
     """
     client = _client(instance)
     try:
