@@ -155,7 +155,10 @@ def fake_indico() -> Iterator[FakeIndico]:
 
     async def attachment(request: Request) -> Response:
         state.download_auth.append(request.headers.get("authorization"))
-        name = request.path_params["name"]
+        # The Classic API export names the attachment by its id alone.
+        name = request.path_params.get("name") or (
+            "slides.pdf" if request.path_params["file"] == "3" else "huge.pdf"
+        )
         body = (
             PDF_BYTES
             if name == "slides.pdf"
@@ -178,6 +181,7 @@ def fake_indico() -> Iterator[FakeIndico]:
             Route("/export/event/{event_id}.json", export_event),
             Route("/export/categ/0.json", export_probe),
             Route("/event/{event_id}/attachments/{folder}/{file}/{name}", attachment),
+            Route("/export/event/{event_id}/material/{folder}/{file}.bin", attachment),
         ]
     )
     with serve(app, port):
