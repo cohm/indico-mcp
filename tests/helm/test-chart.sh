@@ -123,6 +123,15 @@ expect_contains "pixi.toml pins the chart's appVersion (${APP_VERSION})" "indico
   "${CONFIGMAP[@]}"
 expect_contains "indicoMcp.version overrides the pin" 'indico-mcp = "==1.2.3"' \
   "${CONFIGMAP[@]}" --set indicoMcp.version=1.2.3
+expect_line "pixi.toml targets linux-64 and linux-aarch64 by default" \
+  '    platforms = ["linux-64","linux-aarch64"]' "${CONFIGMAP[@]}"
+expect_line "indicoMcp.platforms overrides the platforms" '    platforms = ["linux-64"]' \
+  "${CONFIGMAP[@]}" --set 'indicoMcp.platforms={linux-64}'
+expect_render_error "an empty indicoMcp.platforms is refused" "indicoMcp.platforms must list" \
+  "${CONFIGMAP[@]}" --set 'indicoMcp.platforms=null'
+# caio (fastmcp -> aiofile) needs glibc 2.34 on linux-aarch64, above pixi's
+# default floor; without it the solve fails for every listed platform.
+expect_line "pixi.toml declares the glibc 2.34 floor" '    libc = "2.34"' "${CONFIGMAP[@]}"
 expect_contains "pixiLockContent is mounted" "pixi.lock: |" "${CONFIGMAP[@]}" \
   --set indicoMcp.pixiLockContent=lock
 expect_contains "pixiLockContent installs --locked" "pixi install --locked --manifest-path" \

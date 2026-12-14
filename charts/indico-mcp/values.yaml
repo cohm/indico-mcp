@@ -24,6 +24,12 @@ fullnameOverride: ""
 indicoMcp:
   # Conda-forge version of indico-mcp to install (==<version>).
   version: "0.1.0"
+  # Platforms the rendered pixi.toml targets. pixi install solves every one
+  # listed, not just the node's, so a cluster with one architecture can list
+  # only that one (e.g. [linux-64]) and skip resolving the others.
+  platforms:
+    - linux-64
+    - linux-aarch64
   # Extra conda-forge dependencies merged into the rendered pixi.toml, as a
   # name -> version-spec map.
   extraPixiDependencies: {}

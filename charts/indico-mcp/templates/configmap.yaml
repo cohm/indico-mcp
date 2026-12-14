@@ -9,8 +9,13 @@ data:
     [workspace]
     channels = ["conda-forge"]
     name = "indico-mcp"
-    platforms = ["linux-64", "linux-aarch64"]
+    platforms = {{ required "indicoMcp.platforms must list at least one platform" .Values.indicoMcp.platforms | toJson }}
     version = "0.1.0"
+
+    # caio (fastmcp -> aiofile) needs glibc 2.34 on linux-aarch64, above
+    # pixi's default floor; the pixi image (jammy) has glibc 2.35.
+    [system-requirements]
+    libc = "2.34"
 
     [dependencies]
     indico-mcp = "=={{ .Values.indicoMcp.version }}"
