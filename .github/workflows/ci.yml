@@ -113,10 +113,11 @@ jobs:
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
           pixi-version: v0.86.0
-          cache: true
-          cache-key: ${{ matrix.pixi-environment }}-${{ github.ref_name }}
-          cache-write:
-            ${{ github.event_name == 'push' && github.ref_name == 'main' }}
+          # No cache: a restored environment keeps the editable indico-mcp
+          # from an earlier commit, and pixi rebuilds it only when its sources
+          # change, so the fresh checkout never gets the hatch-vcs-generated
+          # _version.py. The tests have to run against a fresh install.
+          cache: false
           environments: ${{ matrix.pixi-environment }}
 
       - name: Test package
