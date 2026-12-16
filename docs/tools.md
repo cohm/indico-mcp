@@ -743,7 +743,7 @@ Offered instead of `download_attachment` in HTTP mode and with `--read-only`.
 | `download_url` | string | required | From `list_event_attachments` |
 | `instance`     | string | default  |                               |
 
-Files up to 2 MB come back inline. A larger file comes back as metadata only,
+Files up to 700 KB come back inline. A larger file comes back as metadata only,
 with `content_included: false` and a `next_step` giving the URL for the user to
 open in a browser. Structured output: `filename`, `content_type`, `size_bytes`,
 `url`, `content_included`, `next_step`. Event attachments are fetched through
@@ -752,15 +752,15 @@ files; a category attachment is fetched from Indico's web endpoint, where a
 protected file needs a token with `read:everything`.
 
 ```json
-// get_attachment_content(download_url=".../5939049/rruiz_COMETA_GaugePol.pdf")
+// get_attachment_content(download_url=".../4/slides.pdf")
 {
-  "filename": "rruiz_COMETA_GaugePol.pdf",
+  "filename": "slides.pdf",
   "content_type": "application/pdf",
-  "size_bytes": 1316194,
-  "url": "https://indico.cern.ch/event/1625514/contributions/7182145/attachments/3317691/5939049/rruiz_COMETA_GaugePol.pdf",
+  "size_bytes": 482133,
+  "url": "https://indico.example.org/event/1/contributions/2/attachments/3/4/slides.pdf",
   "content_included": true
 }
-// plus a content block: {"type": "resource", "resource": {"uri": "file:///rruiz_COMETA_GaugePol.pdf", "mimeType": "application/pdf", "blob": "JVBERi0xLjcK..."}}
+// plus a content block: {"type": "resource", "resource": {"uri": "file:///slides.pdf", "mimeType": "application/pdf", "blob": "JVBERi0xLjcK..."}}
 ```
 
 ```json
@@ -771,7 +771,7 @@ protected file needs a token with `read:everything`.
   "size_bytes": 20491425,
   "url": "https://indico.cern.ch/event/1642062/contributions/6906582/attachments/3259019/5818375/...",
   "content_included": false,
-  "next_step": "The file is over the 2097152-byte inline limit, so its content is not included. Give th..."
+  "next_step": "The file is over the 716800-byte inline limit, so its content is not included. Give th..."
 }
 ```
 

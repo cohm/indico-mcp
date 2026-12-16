@@ -150,7 +150,7 @@ Why each is hidden:
   the server. That is fine for a local stdio server, but on a shared server the
   files land where the caller cannot reach them, and `save_to` would let a
   caller write anywhere the server can. `get_attachment_content` takes
-  `download_attachment`'s place and returns the file (up to 2 MB) inside the
+  `download_attachment`'s place and returns the file (up to 700 KB) inside the
   response instead. Over HTTP the room tools also never read a rooms catalogue,
   which one server would share across every caller; they use
   `INDICO_ROOM_LOCATIONS` and live lookups.

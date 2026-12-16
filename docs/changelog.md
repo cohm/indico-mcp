@@ -9,6 +9,13 @@ GitHub generates each release's list of merged pull requests (see
 existing MCP client or deployment has to adapt to. Copy the section for a
 release into the top of its GitHub release body.
 
+## Unreleased
+
+- `get_attachment_content` returns files inline up to 700 KB, down from 2 MB. A
+  larger file comes back as metadata with the URL to open in a browser. MCP
+  clients refuse a streamed response over 1 MiB by default, so larger files
+  could fail instead (#67).
+
 ## 0.1.0 (2026-12-13)
 
 0.1.0 is the first release on PyPI and conda-forge. Anyone who ran the server
