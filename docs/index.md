@@ -45,7 +45,7 @@ answers that URL with its login, access-key or registration page instead of the
 file, the tool reports `[auth_required]` and gives the URL to open in a browser.
 `download_attachment` saves them locally (to a temp directory by default, or a
 specified path), up to 100 MB; `get_attachment_content` returns them inside the
-response instead, up to 2 MB.
+response instead, up to 700 KB.
 
 Built-in minutes are separate from file attachments. When present, a normalized
 `note` object is included in event details, contributions, and session blocks;

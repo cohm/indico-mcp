@@ -174,8 +174,10 @@ def _reader(title: str) -> ToolAnnotations:
 
 # get_attachment_content returns the file in the MCP response (base64), where
 # it lands in the model's context, so it is capped far below
-# download_attachment's 100 MB on-disk limit (AF guide B1).
-HTTP_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+# download_attachment's 100 MB on-disk limit (AF guide B1). The MCP SDK client
+# refuses an SSE event over 1 MiB by default; base64 adds a third, so 700 KiB
+# fits in one with room for the metadata.
+HTTP_MAX_ATTACHMENT_BYTES = 700 * 1024
 
 # Identity is the caller's own token over HTTP, so book_room does not offer
 # booked_for there (AF guide U6). Hiding it with a transform keeps one
@@ -336,7 +338,7 @@ _INSTRUCTIONS_FILES_LOCAL = """- **Download a file:** download_attachment — do
 """
 
 _INSTRUCTIONS_FILES_INLINE = """- **Read a file:** get_attachment_content — returns a file given its download_url
-  (from list_event_attachments) inline, up to 2 MB. A larger file comes back as its
+  (from list_event_attachments) inline, up to 700 KB. A larger file comes back as its
   metadata and URL only; give the user the URL to open it in their browser.
 """
 
@@ -2177,7 +2179,7 @@ async def get_attachment_content(
     Use list_event_attachments first to get the download_url for the file you want.
     The file is returned as an embedded resource with its MIME type, alongside its
     metadata (filename, content_type, size_bytes, url); nothing is written to disk.
-    Files over 2 MB are not returned inline: the result then carries only the
+    Files over 700 KB are not returned inline: the result then carries only the
     metadata, content_included=false, and a next_step with the URL for the user.
 
     Inline content is sent to the configured LLM provider.

@@ -156,14 +156,15 @@ def fake_indico() -> Iterator[FakeIndico]:
     async def attachment(request: Request) -> Response:
         state.download_auth.append(request.headers.get("authorization"))
         # The Classic API export names the attachment by its id alone.
-        name = request.path_params.get("name") or (
-            "slides.pdf" if request.path_params["file"] == "3" else "huge.pdf"
+        names = {"3": "slides.pdf", "5": "at-limit.pdf"}
+        name = request.path_params.get("name") or names.get(
+            request.path_params["file"], "huge.pdf"
         )
-        body = (
-            PDF_BYTES
-            if name == "slides.pdf"
-            else b"x" * (server.HTTP_MAX_ATTACHMENT_BYTES + 1)
-        )
+        bodies = {
+            "slides.pdf": PDF_BYTES,
+            "at-limit.pdf": b"x" * server.HTTP_MAX_ATTACHMENT_BYTES,
+        }
+        body = bodies.get(name, b"x" * (server.HTTP_MAX_ATTACHMENT_BYTES + 1))
         return Response(
             body,
             media_type="application/pdf",
@@ -508,9 +509,20 @@ async def test_get_attachment_content_declares_an_object_output_schema(indico_mc
     )
 
 
-def test_inline_attachment_limit_is_at_most_2_mb():
-    # The content travels base64 in the model's context (AF guide B1).
-    assert server.HTTP_MAX_ATTACHMENT_BYTES <= 2 * 1024 * 1024
+async def test_get_attachment_content_at_the_inline_limit_fits_a_default_client(
+    indico_mcp_url, fake_indico
+):
+    # The MCP SDK client refuses an SSE event over 1 MiB by default. Answers
+    # to the handshake-era protocol are always SSE; newer clients get SSE only
+    # when a call is slow, so "legacy" makes the test fast and deterministic.
+    url = f"{fake_indico.url}/event/1/attachments/2/5/at-limit.pdf"
+    async with Client(f"{indico_mcp_url}/mcp", auth=GOOD, mode="legacy") as c:
+        result = await c.call_tool("get_attachment_content", {"download_url": url})
+    assert result.structured_content["content_included"] is True
+    [block] = [b for b in result.content if b.type == "resource"]
+    assert len(base64.b64decode(block.resource.blob)) == (
+        server.HTTP_MAX_ATTACHMENT_BYTES
+    )
 
 
 async def test_get_attachment_content_over_the_inline_limit_returns_metadata_and_url(

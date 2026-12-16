@@ -123,7 +123,7 @@ or the model's context:
   for some tools) and stops early to keep its JSON under 50 KB, with a `note`
   naming the `offset` to continue from. Upstream reads are capped too (for
   example 500 events per `get_category_contributions` call). Attachments come
-  back inline only up to 2 MB.
+  back inline only up to 700 KB.
 - **Concurrency.** Each caller (Indico user ID) may have 4 tool calls running at
   once, and each server process 16 across all callers. A call waits for both
   slots under one deadline of 5 s in total; if it has not got both by then, it
